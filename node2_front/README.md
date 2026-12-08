@@ -16,17 +16,20 @@ current-sensor channels) and the zone's own actuator files differ.
 | `src/canbus.c` | Both controllers, catalog filters, send-on-both-buses helper with per-ID sequence numbers, dedup by (ID, seq), heartbeat ages per bus |
 | `src/hb.c` | HB_TX every 20 ms; HB_MON every 5 ms: DEG_A/B, zone failure, ERR |
 | `src/ctrl.c` | Latest valid CTRL (CRC and range checked), wakes the actuator task |
-| `src/current_sensor.c` | Lab 2 current sensors; channels from `node_config.h` (N2: servo) |
-| `src/servo.c` | Lab 2 servo driver (PB4, TIM3) |
+| `src/current_sensor.c` | Lab 2 current sensors; list in `node_config.h`, channels and scale in the overlay (N2: servo) |
+| `src/servo.c` | Lab 2 servo driver (TIM3) |
 | `src/steer.c` | STEER: CTRL -> servo angle; centers unless NORMAL and CTRL fresh |
 | `src/relay.c` | N2 only: forwards the first copy of every N1/N3 frame to the other bus |
 | `src/report.c` | Console summary once a second |
-| `src/tp.c` | Test points (pins in `app.overlay`, map in `docs/lab3_pin_map.md`) |
+| `src/tp.c` | Test points |
+| `app.overlay`, `nucleo.overlay` | All pins: the car PCB (default), and the old Nucleo wiring. Map: `docs/lab3_pin_map.md` |
 
 **Lab 2 hardware and test points:** wiring tables in `docs/lab3_pin_map.md`
 (the Lab 2 actuators and sensors keep their Lab 2 pins; the blinker LEDs moved).
 
-## Wiring (Nucleo Arduino header -> XIAO CAN module)
+## Nucleo wiring (Arduino header -> XIAO CAN module)
+
+Only for the old Nucleo setup; the car PCB has its own CAN controllers.
 
 | Module pin | Function | CAN A module | CAN B module |
 |---|---|---|---|
@@ -39,20 +42,27 @@ current-sensor channels) and the zone's own actuator files differ.
 
 The Lab 3 handout's table has MOSI/MISO swapped on the module side; the
 XIAO footprint is D9 = MISO, D10 = MOSI. If you change a pin, change
-`app.overlay` to match. Check `osc-freq` against the crystal on the module.
+`nucleo.overlay` to match. Check `osc-freq` against the crystal on the module.
 
 ## Build and flash
 
 ```
-west build -p always -b nucleo_f401re node2_front -d node2_front/build
+west build -p always -b nucleo_f401re node2_front -d node2_front/build      # the car PCB
 west flash -d node2_front/build
 ```
+
+For the old Nucleo wiring, add `-- -DDTC_OVERLAY_FILE=nucleo.overlay` to the build.
+**Never flash that build to the PCB**: its pins drive the servo signal. The first
+console line says `PCB wiring` or `Nucleo wiring`.
+
+The PCB needs an external ST-LINK on J510, and a 3.3 V USB serial adapter on J509
+(pin 1 RX, pin 2 TX, pin 3 GND) for the console.
 
 With both Nucleos plugged into the same laptop, pick the board by its
 ST-LINK serial: `west flash -d node2_front/build --dev-id <serial>`
 (list serials with `st-info --probe` or `STM32_Programmer_CLI -l`).
 
-## Console (ST-LINK virtual COM port, 115200 baud)
+## Console (115200 baud; on a Nucleo, the ST-LINK virtual COM port)
 
 At boot every test point goes high for 300 ms in turn (set `TP_WALK_MS` to 0
 in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
@@ -64,12 +74,15 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
   accepted: 0x100 x50 0x102 x50
   ctrl: ok 50 malformed 0 range 0 | last: steer 1200 throttle 0 brake 0 buttons 0x0, 4 ms ago
   blink: off, lamps off
-  steer: following angle 100 deg | servo 85 mA | FORCE 37
+  steer: following angle 100 deg | servo 85 mA (peak 410) | FORCE 37
 ```
 
 (Example assumes N2 usually gets the bus A copy first, so its forwards land on bus B; the split between buses can differ, the `accepted` line can't.)
 
 - `steer`: `following` while NORMAL with fresh CTRL, else `centered` (90 deg).
+- `servo`: mean current over the last 20 ms, and the largest single sample since the
+  last line. Sampled at 10 kHz. At boot, `Zero counts: servo=` should be close to 0
+  on the PCB, and readings top out near 4.1 A.
 - The `ctrl` line counts CTRL frames accepted / rejected (bad CRC or reserved byte
   = malformed, steering or button bits out of range = range) and shows the last one.
 - State: BOOT until both other zones are heard and CTRL arrives; NORMAL;
@@ -77,7 +90,7 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
   zone; ISOLATED (fail-safe, local hazards) when no other zone is heard.
   `(local fault 0x01)` = test button, `0x04` / `0x05` = bad CTRL (range /
   CRC), `0x06` = no CTRL for 90 ms. Peers show their state, `fault 0x..` or `LOST`.
-- **Test button**: the blue USER button B1. One press puts the zone in
+- **Test button**: S302 on the PCB, the blue USER button B1 on a Nucleo. One press puts the zone in
   SYS_ERROR and sends a FAULT (motors brake, servo centers); press twice
   quickly to recover.
 - `blink`: the lamps follow the cockpit's BLINK; `(local)` means hazards

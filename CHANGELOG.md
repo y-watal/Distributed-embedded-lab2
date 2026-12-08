@@ -6,7 +6,29 @@ bus showed afterwards. Wire formats and rules are in
 [docs/lab5_protocol.md](docs/lab5_protocol.md); the plan is in
 [roadmap.md](roadmap.md).
 
-## 2026-12-07 (uncommitted, not yet run on the Pi)
+## 2026-12-07 (not yet run on hardware)
+
+### N2 and N3 moved to the car PCB, speed PID back on
+- **Changed:** `app.overlay` in both nodes is now the PCB. The old wiring is
+  `nucleo.overlay` (`-- -DDTC_OVERLAY_FILE=nucleo.overlay`). ADC channels, current
+  scale, encoder timers and encoder direction moved from C into the overlays.
+- **PCB differences:** 16 MHz crystal, internal pull-up on the test button, encoder
+  A/B swapped, and an INA180 for the servo current. Signals the PCB doesn't route
+  (SRV, PPS, SYNC, LEADER, REF_RX) are left out.
+- **PID:** `DRIVE_PID_ENABLED` is 1 again, with Lab 2's gains. A wheel reading
+  backward faster than 100 mm/s gets the feedforward duty only, so a reversed
+  encoder can't run the motor up to full power. The encoders are read in every
+  mode, so a wheel turned by hand shows on the console.
+- **Tests:** `tests/speed_pid_test.c`.
+
+### Current sensing samples continuously
+- **Changed:** the servo is sampled at 10 kHz (as the PCB schematic asks) and the
+  motors at 1 kHz. Each reading is the mean of a 20 ms window, and the console also
+  shows the peak. A failed read now drops the value instead of repeating the old one.
+- **Why:** the old code took one short burst every 20 ms. That is also the servo's
+  PWM period, so it always saw the same part of the cycle.
+- **Not measured:** what N2's extra 10,000 samples/s cost its CPU and relay timing.
+- **Tests:** `tests/current_math_test.c`.
 
 ### Pi pins moved to the car PCB
 - **Changed:** `testpoints.h` and `testpoints.py` default to the PCB's Pi header

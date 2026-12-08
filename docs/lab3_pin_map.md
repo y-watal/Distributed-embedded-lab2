@@ -1,8 +1,8 @@
 # Lab 3 pin map
 
-**The Pi (N1) pins in the tables below are the breadboard wiring.** The car PCB
-moves several of them, and the Pi code now defaults to the PCB; see "Pi on the
-car PCB". The Nucleo columns have not been compared with the PCB.
+**Most tables here are the old breadboard and Nucleo wiring.** All three nodes
+now build for the car PCB by default; its pins are in "Pi on the car PCB" and
+"STM32s on the car PCB".
 
 Test points follow the row order in the Lab 3 handout ("Test points and fault
 injection"). Each node gets its own small breadboard, one signal per row,
@@ -85,6 +85,41 @@ From the PCB's 40-pin Pi header, J301. `make` and the Python tools use this map;
 - "Not routed" signals reach the J301 header pin and stop there.
 - The CAN controllers' SPI, chip-select and interrupt pins are the same on both.
 
+### STM32s on the car PCB
+
+`app.overlay` in each node, the default build. `nucleo.overlay` has the old wiring:
+`west build ... -- -DDTC_OVERLAY_FILE=nucleo.overlay`.
+
+| Signal | N2 front (U13) | N3 rear (U501) |
+|---|---|---|
+| CAN_RX_A / B | PA12 / PA11 | PB12 / PB13 |
+| CAN_TX_A / B | PA9 / PA8 | PB14 / PB15 |
+| DEG_A / B (LED) | PC0 / PC1 | PC1 / PC2 |
+| ERR (LED) | PB12 | PC5 |
+| Blinkers (LED) | FL PB14, FR PC5 | RL PA11, RR PC3 |
+| RELAY_TX / PWM_SET | PB13 | PB10 |
+| SPI1 SCK / MISO / MOSI | PA5 / PA6 / PA7 | PA5 / PA6 / PA7 |
+| CAN A chip select / interrupt | PB6 / PA10 | PC15 / PC14 |
+| CAN B chip select / interrupt | PC7 / PB5 | PC7 / PB2 |
+| Self-test button | PC13 (S302) | PC13 (S303) |
+| Console TX / RX | PA2 / PA3 (J509) | PA2 / PA3 (J501) |
+| Servo PWM | PB0, TIM3_CH3 | - |
+| Motor enables ENA / ENB | - | PB9 / PB8, TIM4_CH4 / CH3 |
+| H-bridge IN1 / IN2 / IN3 / IN4 | - | PB7 / PB6 / PC11 / PC10 |
+| Left encoder A / B | - | PA1 / PA0, TIM2_CH2 / CH1 |
+| Right encoder A / B | - | PA9 / PA8, TIM1_CH2 / CH1 |
+| Current sensors | servo PA0, IN0 | left PC0, IN10; right PB1, IN9 |
+
+- **Never run the Nucleo wiring on the PCB.** N3's old CAN_TX pins are the PCB's
+  motor enables, and N2's old CAN_TX_B is the servo signal.
+- The STM32s run from 16 MHz crystals, not the Nucleo's 8 MHz ST-LINK clock.
+- The buttons have no pull-up on the PCB, so the overlays turn on the internal one.
+- The encoders' A and B are swapped at the timers compared with Lab 2;
+  `left-encoder-counts-down` in the overlay makes up for it.
+- The servo current sensor is an INA180A1 across 40 mOhm (0.8 V/A), not an ACS712.
+- Not routed, so not driven: SRV (N2), and PPS, SYNC, LEADER and REF_RX on both.
+  N3's OVERLOAD test point (PC6) has no firmware behind it.
+
 ### What each point does
 
 | Point | Toggles / level |
@@ -95,9 +130,9 @@ From the PCB's 40-pin Pi header, J301. `make` and the Python tools use this map;
 | RELAY_TX | Toggle when the relay queues a forwarded frame on the other bus |
 | DEG_A / DEG_B | On while that bus is degraded at this node (R4.7) |
 | ERR | High while the zone is in the error state |
-| SRV | N2. Toggles every time the servo duty is set: once per CTRL STEER acts on (same angle or not) and when it re-centers. The servo PWM itself stays on D5 / PB4 (50 Hz, 0.5-2.5 ms) |
+| SRV | N2. Toggles every time the servo duty is set: once per CTRL STEER acts on (same angle or not) and when it re-centers. On the Nucleo the servo PWM itself is on D5 / PB4 (50 Hz, 0.5-2.5 ms) |
 | PWM_OUT | The left motor's enable PWM itself (10 kHz) |
-| PWM_SET | Toggles every time the motor is set: a duty (throttle; 0 = coast) or the brake, whether or not the output changed. DRIVE sets it once per CTRL it acts on and once when it drops to OFF, so with the PID compiled out that is one edge per CTRL that reaches the motor |
+| PWM_SET | Toggles every time the motor is set: a duty (throttle; 0 = coast) or the brake, whether or not the output changed. While driving, the PID sets it every 10 ms; braking and coasting set it once per CTRL, and dropping to OFF sets it once |
 | DIR_A | H-bridge IN1: low for forward drive and for brake (Lab 2 wiring) |
 | FL, FR, RL, RR | The blinker LED outputs |
 | PPS | Rising edge at every whole second of `global_gettime()`, high for 100 ms. Scope all three: the spread is the sync error |
@@ -106,7 +141,7 @@ From the PCB's 40-pin Pi header, J301. `make` and the Python tools use this map;
 | REF_RX | Toggles on each `REF` used for time sync (not on the duplicate copy from the other bus) |
 
 In code: `src/tp.h` (`tp_toggle(TP_CAN_TX_A)`, `tp_set(TP_ERR, 1)`) with pins
-in each node's `app.overlay`; SRV is toggled in `servo.c`; PWM_OUT and DIR_A
+in each node's overlay; SRV is toggled in `servo.c`; PWM_OUT and DIR_A
 are driven by `motor.c`. On the Pi, `node1_pi/testpoints.py` (Python) and
 `node1_pi/testpoints.h` (C, /dev/gpiomem). The firmware and `can_test.py` walk
 every GPIO test point high for 300 ms at start-up so the wiring can be checked.

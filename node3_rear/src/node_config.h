@@ -9,10 +9,13 @@
 #define RELAY_ENABLED 0 /* only N2 relays */
 
 /*
- * Current sensors: {ADC1 channel, polarity, name}. Lab 2 wiring: left motor
- * PB0 = ADC1_IN8 (reads negative for forward), right motor PA4 = ADC1_IN4.
+ * Current sensors: {polarity, name}; ADC channels are in the overlay. The left
+ * one reads negative for forward, in the Lab 2 wiring and on the PCB.
  */
-#define CURRENT_CHANNELS {{8, -1, "L"}, {4, 1, "R"}}
+#define CURRENT_CHANNELS {{-1, "L"}, {1, "R"}}
+
+/* 1 kHz: the PCB filters the motor sensors at 320 Hz. */
+#define CURRENT_SAMPLE_US 1000
 
 /* BLINK_R: this zone's blinker lamps (test points / LEDs) */
 #define BLINK_LAMP_LEFT  TP_RL

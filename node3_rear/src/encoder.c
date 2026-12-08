@@ -1,4 +1,7 @@
-/* Ported unchanged in behavior from Lab 2 src/drivers/encoder.c. */
+/*
+ * Ported from Lab 2 src/drivers/encoder.c. Timers and counting direction come
+ * from the overlay.
+ */
 #include "encoder.h"
 
 #include <errno.h>
@@ -13,8 +16,12 @@
 #define COUNTS_PER_WHEEL_REV   1316
 #define WHEEL_CIRCUMFERENCE_UM 235619
 
-#define LEFT_SIGN  1
-#define RIGHT_SIGN -1
+/* Counts up going forward, unless the overlay says it counts down. */
+#define ZU         DT_PATH(zephyr_user)
+#define LEFT_SIGN  (DT_NODE_HAS_PROP(ZU, left_encoder_counts_down) ? -1 : 1)
+#define RIGHT_SIGN (DT_NODE_HAS_PROP(ZU, right_encoder_counts_down) ? -1 : 1)
+
+#define ENCODER_TIMER(label) ((TIM_TypeDef *)DT_REG_ADDR(DT_PARENT(DT_NODELABEL(label))))
 
 static const struct device *const left_device = DEVICE_DT_GET(DT_NODELABEL(left_encoder));
 static const struct device *const right_device = DEVICE_DT_GET(DT_NODELABEL(right_encoder));
@@ -25,8 +32,8 @@ struct encoder_state {
 	int64_t total;
 };
 
-static struct encoder_state left = {.timer = TIM1};
-static struct encoder_state right = {.timer = TIM2};
+static struct encoder_state left = {.timer = ENCODER_TIMER(left_encoder)};
+static struct encoder_state right = {.timer = ENCODER_TIMER(right_encoder)};
 
 static int64_t previous_time_ms;
 static bool initialized;

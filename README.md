@@ -1,7 +1,8 @@
 # Distributed-embedded-lab2
 
 Drive-by-wire tabletop car, 18-649. Lab 3: dual CAN bus between the cockpit Pi
-and two STM32 Nucleo-F401RE zone controllers.
+and two STM32F401RE zone controllers. All three nodes build for the car PCB by
+default; the old Nucleo and breadboard wiring is a build option (see each README).
 
 ## Layout
 

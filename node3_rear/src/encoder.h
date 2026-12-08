@@ -1,4 +1,4 @@
-/* Wheel encoders from Lab 2: left on TIM1 (PA8/PA9), right on TIM2 (PA15/PB3). */
+/* Wheel encoders from Lab 2. Pins, timers and direction: the overlay. */
 #ifndef ENCODER_H
 #define ENCODER_H
 

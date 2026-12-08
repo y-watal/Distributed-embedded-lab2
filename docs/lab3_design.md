@@ -110,14 +110,14 @@ Lower number = higher priority (`lab3_config.h`).
 | relay | N2 | 3 | Forward first copies to the other bus, RELAY_TX. Above dispatch: it's on N3's brake path |
 | dispatch | both | 4 | Dedup by (ID, seq), record heartbeat times per bus, check CTRL (CRC, range), store it and wake the actuator task |
 | steer | N2 | 5 | On every valid CTRL (and every 5 ms): servo follows the wheel while NORMAL and CTRL fresh, else centers |
-| drive | N3 | 5 | On every valid CTRL (and every 5 ms): brake / coast / duty from target speed (PID target when PID is on); dynamic brake unless NORMAL and CTRL fresh |
-| pid | N3 | 6 | Every 10 ms: encoders -> Lab 2 feedforward + PI -> motor duty, while driving. **Compiled out for now** (`DRIVE_PID_ENABLED 0`, motors not connected): DRIVE writes the feedforward duty itself |
+| drive | N3 | 5 | On every valid CTRL (and every 5 ms): brake / coast / target speed for the PID; dynamic brake unless NORMAL and CTRL fresh |
+| pid | N3 | 6 | Every 10 ms: encoders -> Lab 2 feedforward + PI -> motor duty, while driving. A wheel that reads backward (reversed encoder) gets the feedforward duty only |
 | blink | both | 5 | BLINK_F / BLINK_R: lamps follow the cockpit's BLINK as soon as it arrives; local hazards if the cockpit can't be heard or the zone is ISOLATED |
-| test_btn | both | 5 | USER button B1 (ISR gives a semaphore, 50 ms debounce lockout): single press = local fault, double press = recover |
+| test_btn | both | 5 | USER button B1, or S302 / S303 on the PCB (ISR gives a semaphore, 50 ms debounce lockout): single press = local fault, double press = recover |
 | hb_tx | both | 7 | HB every 20 ms (k_timer, no drift) on both buses |
 | hb_mon | both | 8 | Every 5 ms: DEG_A/B, zone lost, then the zone state machine (zone.c) and the watchdog check |
 | force | N2 | 9 | FORCE every 50 ms (dummy counter) |
-| current | both | 10 | Current sensors every 20 ms (N2: servo, N3: both motors) |
+| current | both | 10 | Every 20 ms: mean and peak of the last window of current samples (N2: servo at 10 kHz, N3: both motors at 1 kHz). The ADC driver samples from the kernel timer interrupt |
 | report | both | 12 | Console summary once a second |
 
 **Shared state and blocking terms** (for the node RTA): the latest CTRL is
@@ -129,15 +129,15 @@ from PID. `motor.c` has its own mutex inside that.
 
 ## Lab 2 actuators and sensors
 
-Ported from `lab2_backup/` with their Lab 2 pins (`docs/lab3_pin_map.md`):
+Ported from `lab2_backup/`. Pins: `docs/lab3_pin_map.md`.
 
 | Lab 2 module | Now | Node | Changes |
 |---|---|---|---|
 | `drivers/servo.c`, `tasks/steering.c` | `servo.c`, `steer.c` | N2 | Driven by CTRL over CAN; wakes on each CTRL instead of polling every 20 ms; centers unless NORMAL and CTRL fresh |
 | `drivers/motor.c` | `motor.c` | N3 | Pins from the devicetree; PA7 debug toggle is now PWM_SET |
-| `drivers/encoder.c` | `encoder.c` | N3 | Unchanged |
-| `tasks/motor_control.c` | `drive.c` | N3 | Split into DRIVE (on CTRL) and PID (10 ms instead of 20 ms); throttle/brake in CTRL counts: deadband 2, brake at >= 4; brake wins over throttle |
-| `drivers/current_sensor.c`, `tasks/current_sensing.c` | `current_sensor.c` | both | Channels per node in `node_config.h`; reading only (no fault action yet) |
+| `drivers/encoder.c` | `encoder.c` | N3 | Timers and direction from the devicetree |
+| `tasks/motor_control.c` | `drive.c`, `speed_pid.h` | N3 | Split into DRIVE (on CTRL) and PID (10 ms instead of 20 ms); throttle/brake in CTRL counts: deadband 2, brake at >= 4; brake wins over throttle |
+| `drivers/current_sensor.c`, `tasks/current_sensing.c` | `current_sensor.c` | both | Sensors per node in `node_config.h`, ADC channels and scale in the devicetree; samples continuously instead of one burst every 20 ms; reading only (no fault action yet) |
 | `tasks/safety.c`, `tasks/blinkers.c`, `drivers/led.c` | - | - | Replaced by the Lab 3 error state machine and the Pi as blinker master (stage 4 / BLINK) |
 
 Lab 2's command freshness limit carries over as `CTRL_TIMEOUT_MS` = 90 ms.

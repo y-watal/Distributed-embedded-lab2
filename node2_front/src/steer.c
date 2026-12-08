@@ -164,7 +164,8 @@ void app_report(void)
 	       (int)atomic_get(&angle_now));
 	for (int i = 0; i < current_sensor_count(); i++) {
 		if (current_sensor_get_ma(i, &ma)) {
-			printk(" | %s %d mA", current_sensor_name(i), (int)ma);
+			printk(" | %s %d mA (peak %d)", current_sensor_name(i), (int)ma,
+			       (int)current_sensor_take_peak_ma(i));
 		}
 	}
 	printk(" | FORCE %d\n", (int)atomic_get(&force_value));

@@ -9,18 +9,15 @@
  *  the end of the brake chain); COAST at zero throttle; otherwise DRIVE with a
  *  target speed from the throttle.
  *
- *  The motors aren't connected, so the PID loop is compiled out
- *  (DRIVE_PID_ENABLED 0): with no encoder feedback it would only wind up.
- *  Instead DRIVE writes the duty straight from the target speed, using Lab 2's
- *  feedforward (the duty the PID outputs at zero error). DRIVE sets the motor
- *  once per CTRL it acts on - a duty (0 = coast) or the brake - and once when
- *  it drops to OFF; poll wake-ups with no new CTRL leave the motor alone. Each
- *  of those writes toggles PWM_SET (motor.c), so PWM_SET marks every CTRL that
- *  reached the motor.
+ *  PID (PRIO_PID) runs every PID_PERIOD_MS: encoders -> Lab 2's feedforward +
+ *  PI loop (speed_pid.h) -> motor duty, while the mode is DRIVE. DRIVE only sets
+ *  the target then, and writes the motor itself to brake or coast. Each motor
+ *  write toggles PWM_SET (motor.c): every PID period while driving, and once per
+ *  CTRL while braking or coasting. The encoders are read in every mode, so the
+ *  console shows the speed of a wheel turned by hand.
  *
- *  PID (PRIO_PID, only with DRIVE_PID_ENABLED 1) runs every PID_PERIOD_MS:
- *  encoders -> Lab 2's feedforward + PI loop -> motor duty, while the mode is
- *  DRIVE. DRIVE then only sets the target and leaves the duty to PID.
+ *  DRIVE_PID_ENABLED 0 is for a bench with no encoders, where the loop would
+ *  only wind up: DRIVE writes the feedforward duty itself, once per CTRL.
  *
  * drive_lock guards the mode decision and every motor command, so PID can't
  * write a duty after DRIVE has braked. PID computes outside the lock; the
@@ -39,24 +36,15 @@
 #include "hb.h"
 #include "lab3_config.h"
 #include "motor.h"
+#include "speed_pid.h"
 #include "watchdog.h"
 #include "wcet.h"
 
 /* 1 = Lab 2's closed-loop speed PID (needs the motors and encoders). */
-#define DRIVE_PID_ENABLED 0
+#define DRIVE_PID_ENABLED 1
 
 #define DRIVE_STACK_SIZE 1024
 #define PID_STACK_SIZE   1536
-
-/* Lab 2 tuning */
-#define MAX_TARGET_SPEED_MM_S  650.0f /* measured speed at about 70 % PWM */
-#define PID_KP                 1.0f
-#define PID_KI                 2.0f
-#define PID_KD                 0.0f
-#define FEEDFORWARD_START_DUTY 550.0f /* full throttle starts near 70 % */
-#define FEEDFORWARD_FULL_DUTY  700.0f
-#define MAX_OUTPUT_DUTY        1000.0f
-#define PID_INTEGRAL_LIMIT     400.0f
 
 /* Lab 2 brake threshold 500 raw -> CTRL counts (raw >> 7, rounded up). */
 #define CTRL_BRAKE_ACTIVE      4
@@ -66,13 +54,6 @@
 enum drive_mode { DRIVE_OFF, DRIVE_COAST, DRIVE_BRAKE, DRIVE_RUN };
 static const char *const mode_names[] = {"OFF", "COAST", "BRAKE",
 					 DRIVE_PID_ENABLED ? "PID" : "DRIVE"};
-
-#if DRIVE_PID_ENABLED
-struct speed_pid {
-	float integral;
-	float previous_speed;
-};
-#endif
 
 K_MUTEX_DEFINE(drive_lock);
 static enum drive_mode mode = DRIVE_OFF; /* drive_lock */
@@ -90,11 +71,6 @@ K_THREAD_STACK_DEFINE(pid_stack, PID_STACK_SIZE);
 static struct k_thread pid_data;
 #endif
 
-static float clamp_float(float value, float minimum, float maximum)
-{
-	return value < minimum ? minimum : (value > maximum ? maximum : value);
-}
-
 static float throttle_to_target_speed(uint8_t throttle)
 {
 	if (throttle <= CTRL_THROTTLE_DEADBAND) {
@@ -111,40 +87,9 @@ static uint16_t target_to_duty(float target)
 	if (target <= 0.0f) {
 		return 0;
 	}
-	float duty = FEEDFORWARD_START_DUTY + (FEEDFORWARD_FULL_DUTY - FEEDFORWARD_START_DUTY) *
-						       target / MAX_TARGET_SPEED_MM_S;
-
-	return (uint16_t)clamp_float(duty, 0.0f, MAX_OUTPUT_DUTY);
+	return (uint16_t)clamp_float(speed_feedforward(target), 0.0f, MAX_OUTPUT_DUTY);
 }
 #endif
-
-#if DRIVE_PID_ENABLED
-static void reset_pid(struct speed_pid *pid)
-{
-	pid->integral = 0.0f;
-	pid->previous_speed = 0.0f;
-}
-
-/* Lab 2's speed_to_duty(), unchanged. */
-static uint16_t speed_to_duty(struct speed_pid *pid, float target, float measured, float elapsed_s)
-{
-	float error = target - measured;
-	float feedforward = FEEDFORWARD_START_DUTY + (FEEDFORWARD_FULL_DUTY - FEEDFORWARD_START_DUTY) *
-							     target / MAX_TARGET_SPEED_MM_S;
-	float speed_derivative = (measured - pid->previous_speed) / elapsed_s;
-	float next_integral = clamp_float(pid->integral + PID_KI * error * elapsed_s,
-					  -PID_INTEGRAL_LIMIT, PID_INTEGRAL_LIMIT);
-	float output = feedforward + PID_KP * error + next_integral - PID_KD * speed_derivative;
-
-	/* Hold the integral when output is saturated in the error direction. */
-	if (!((output > MAX_OUTPUT_DUTY && error > 0.0f) || (output < 0.0f && error < 0.0f))) {
-		pid->integral = next_integral;
-	}
-	output = feedforward + PID_KP * error + pid->integral - PID_KD * speed_derivative;
-	pid->previous_speed = measured;
-	return (uint16_t)clamp_float(output, 0.0f, MAX_OUTPUT_DUTY);
-}
-#endif /* DRIVE_PID_ENABLED */
 
 static void set_mode_locked(enum drive_mode m)
 {
@@ -233,9 +178,8 @@ static void pid_thread(void *p1, void *p2, void *p3)
 	struct speed_pid left_pid = {0}, right_pid = {0};
 	struct encoder_readings rd;
 	int64_t next = k_uptime_get();
-	int64_t last_sample_ms = 0;
+	int64_t last_sample_ms = next;
 	uint32_t epoch_seen = 0;
-	bool have_sample = false;
 	struct wcet_job job = WCET_JOB(WCET_PID);
 
 	ARG_UNUSED(p1);
@@ -254,38 +198,35 @@ static void pid_thread(void *p1, void *p2, void *p3)
 		uint32_t epoch = pid_epoch;
 		k_mutex_unlock(&drive_lock);
 
+		/* Read in every mode: each velocity covers just the last period. */
+		int64_t now_ms = k_uptime_get();
+		float elapsed_s = (float)(now_ms - last_sample_ms) / 1000.0f;
+		int ret = encoder_read(&rd);
+
+		last_sample_ms = now_ms;
+		if (ret == 0) {
+			atomic_set(&t_speed_l, rd.left_velocity_mm_s);
+			atomic_set(&t_speed_r, rd.right_velocity_mm_s);
+		} else {
+			atomic_inc(&t_encoder_err);
+		}
+
 		if (!active || epoch != epoch_seen) {
 			reset_pid(&left_pid);
 			reset_pid(&right_pid);
-			have_sample = false;
 			epoch_seen = epoch;
-			if (!active) {
-				continue;
-			}
 		}
-
-		int64_t now_ms = k_uptime_get();
-
-		if (encoder_read(&rd) < 0) {
-			atomic_inc(&t_encoder_err);
+		if (!active || elapsed_s <= 0.0f) {
+			continue;
+		}
+		if (ret < 0) {
 			k_mutex_lock(&drive_lock, K_FOREVER);
 			motor_brake();
 			set_mode_locked(DRIVE_BRAKE);
 			k_mutex_unlock(&drive_lock);
 			continue;
 		}
-		atomic_set(&t_speed_l, rd.left_velocity_mm_s);
-		atomic_set(&t_speed_r, rd.right_velocity_mm_s);
 
-		if (!have_sample) { /* first read only sets the velocity baseline */
-			last_sample_ms = now_ms;
-			have_sample = true;
-			continue;
-		}
-
-		float elapsed_s = (float)(now_ms - last_sample_ms) / 1000.0f;
-
-		last_sample_ms = now_ms;
 		uint16_t duty_l = speed_to_duty(&left_pid, target, (float)rd.left_velocity_mm_s, elapsed_s);
 		uint16_t duty_r = speed_to_duty(&right_pid, target, (float)rd.right_velocity_mm_s, elapsed_s);
 
@@ -356,7 +297,8 @@ void app_report(void)
 	}
 	for (int i = 0; i < current_sensor_count(); i++) {
 		if (current_sensor_get_ma(i, &ma)) {
-			printk(" | I %s %d mA", current_sensor_name(i), (int)ma);
+			printk(" | I %s %d mA (peak %d)", current_sensor_name(i), (int)ma,
+			       (int)current_sensor_take_peak_ma(i));
 		}
 	}
 	printk("\n");

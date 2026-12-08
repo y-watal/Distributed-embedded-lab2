@@ -46,7 +46,7 @@
 #define ACTUATOR_POLL_MS 5
 
 #define PID_PERIOD_MS     10 /* N3 speed loop (template: PID every 10 ms) */
-#define CURRENT_PERIOD_MS 20 /* current sensor sampling */
+#define CURRENT_PERIOD_MS 20 /* window of one current reading (sample rate: node_config.h) */
 
 /* Zone state machine (docs/lab3_design.md, "Zone state and fault protocol") */
 #define TEST_BTN_DEBOUNCE_MS 50   /* template: TEST_BTN min interarrival 50 ms */

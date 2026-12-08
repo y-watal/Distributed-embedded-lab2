@@ -3,9 +3,9 @@
 The Lab 3 firmware for this zone: the shared dual-CAN layer, heartbeats, heartbeat
 monitoring with degraded LEDs and zone failure, the test points, and the Lab 2
 drivetrain: H-bridge, encoders, PID speed loop and motor current sensors.
-The PID loop is currently compiled out (`DRIVE_PID_ENABLED 0` in `src/drive.c`)
-because the motors aren't connected: DRIVE sets the duty straight from the
-target speed (Lab 2's feedforward, 550-700 /1000).
+The throttle sets a target speed (0-650 mm/s), and the PID loop holds each wheel
+at it. For a bench with no encoders, set `DRIVE_PID_ENABLED` to 0 in `src/drive.c`:
+the duty then comes straight from the target speed (550-700 /1000).
 Design decisions (catalog, thresholds, priorities, relay): `docs/lab3_design.md`.
 
 Files listed under "shared" in `CMakeLists.txt` are identical in
@@ -19,18 +19,22 @@ current-sensor channels) and the zone's own actuator files differ.
 | `src/canbus.c` | Both controllers, catalog filters, send-on-both-buses helper with per-ID sequence numbers, dedup by (ID, seq), heartbeat ages per bus |
 | `src/hb.c` | HB_TX every 20 ms; HB_MON every 5 ms: DEG_A/B, zone failure, ERR |
 | `src/ctrl.c` | Latest valid CTRL (CRC and range checked), wakes the actuator task |
-| `src/current_sensor.c` | Lab 2 current sensors; channels from `node_config.h` (N3: both motors) |
-| `src/motor.c` | Lab 2 L298 H-bridge driver (PA0/PA1 PWM, PB12-15) |
+| `src/current_sensor.c` | Lab 2 current sensors; list in `node_config.h`, channels and scale in the overlay (N3: both motors) |
+| `src/motor.c` | Lab 2 L298 H-bridge driver |
 | `src/encoder.c` | Lab 2 wheel encoders (TIM1, TIM2) |
-| `src/drive.c` | DRIVE (CTRL -> brake / coast / duty from target speed) and PID (10 ms speed loop, compiled out for now) |
+| `src/speed_pid.h` | The speed controller itself; host test in `tests/speed_pid_test.c` |
+| `src/drive.c` | DRIVE (CTRL -> brake / coast / target speed) and PID (10 ms speed loop) |
 | `src/relay.c` | N2 only: forwards the first copy of every N1/N3 frame to the other bus |
 | `src/report.c` | Console summary once a second |
-| `src/tp.c` | Test points (pins in `app.overlay`, map in `docs/lab3_pin_map.md`) |
+| `src/tp.c` | Test points |
+| `app.overlay`, `nucleo.overlay` | All pins: the car PCB (default), and the old Nucleo wiring. Map: `docs/lab3_pin_map.md` |
 
 **Lab 2 hardware and test points:** wiring tables in `docs/lab3_pin_map.md`
 (the Lab 2 actuators and sensors keep their Lab 2 pins; the blinker LEDs moved).
 
-## Wiring (Nucleo Arduino header -> XIAO CAN module)
+## Nucleo wiring (Arduino header -> XIAO CAN module)
+
+Only for the old Nucleo setup; the car PCB has its own CAN controllers.
 
 | Module pin | Function | CAN A module | CAN B module |
 |---|---|---|---|
@@ -43,20 +47,27 @@ current-sensor channels) and the zone's own actuator files differ.
 
 The Lab 3 handout's table has MOSI/MISO swapped on the module side; the
 XIAO footprint is D9 = MISO, D10 = MOSI. If you change a pin, change
-`app.overlay` to match. Check `osc-freq` against the crystal on the module.
+`nucleo.overlay` to match. Check `osc-freq` against the crystal on the module.
 
 ## Build and flash
 
 ```
-west build -p always -b nucleo_f401re node3_rear -d node3_rear/build
+west build -p always -b nucleo_f401re node3_rear -d node3_rear/build      # the car PCB
 west flash -d node3_rear/build
 ```
+
+For the old Nucleo wiring, add `-- -DDTC_OVERLAY_FILE=nucleo.overlay` to the build.
+**Never flash that build to the PCB**: its pins drive the motor enables. The first
+console line says `PCB wiring` or `Nucleo wiring`.
+
+The PCB needs an external ST-LINK on J502, and a 3.3 V USB serial adapter on J501
+(pin 1 RX, pin 2 TX, pin 3 GND) for the console.
 
 With both Nucleos plugged into the same laptop, pick the board by its
 ST-LINK serial: `west flash -d node3_rear/build --dev-id <serial>`
 (list serials with `st-info --probe` or `STM32_Programmer_CLI -l`).
 
-## Console (ST-LINK virtual COM port, 115200 baud)
+## Console (115200 baud; on a Nucleo, the ST-LINK virtual COM port)
 
 At boot every test point goes high for 300 ms in turn (set `TP_WALK_MS` to 0
 in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
@@ -68,14 +79,18 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
   accepted: 0x100 x50 0x101 x50
   ctrl: ok 50 malformed 0 range 0 | last: steer 0 throttle 128 brake 0 buttons 0x0, 3 ms ago
   blink: off, lamps off
-  drive: DRIVE target 327 mm/s (open loop, PID off) | duty L 625 R 625 /1000 | I L 410 mA | I R 395 mA
+  drive: PID target 327 mm/s | speed L 322 R 340 mm/s | duty L 625 R 618 /1000 | I L 410 mA (peak 620) | I R 395 mA (peak 590)
 ```
 
 (Example assumes N2 usually gets the bus A copy first, so its forwards land on bus B; the split between buses can differ, the `accepted` line can't.)
 
 - `drive`: OFF (dynamic brake: zone not NORMAL or CTRL older than 90 ms), BRAKE
-  (brake >= 4), COAST (throttle <= 2) or DRIVE (PID when it's enabled). Motors only run once both other
+  (brake >= 4), COAST (throttle <= 2) or PID. Motors only run once both other
   zones are heard and the Pi is sending CTRL.
+- `I L` / `I R`: mean motor current over the last 20 ms, positive when driving
+  forward, and the largest single sample since the last line. Sampled at 1 kHz. At
+  boot, `Zero counts: L= R=` should both be near 1550; far off means a sensor or
+  its 5 V supply is missing.
 - The `ctrl` line counts CTRL frames accepted / rejected (bad CRC or reserved byte
   = malformed, steering or button bits out of range = range) and shows the last one.
 - State: BOOT until both other zones are heard and CTRL arrives; NORMAL;
@@ -83,7 +98,7 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
   zone; ISOLATED (fail-safe, local hazards) when no other zone is heard.
   `(local fault 0x01)` = test button, `0x04` / `0x05` = bad CTRL (range /
   CRC), `0x06` = no CTRL for 90 ms. Peers show their state, `fault 0x..` or `LOST`.
-- **Test button**: the blue USER button B1. One press puts the zone in
+- **Test button**: S303 on the PCB, the blue USER button B1 on a Nucleo. One press puts the zone in
   SYS_ERROR and sends a FAULT (motors brake, servo centers); press twice
   quickly to recover.
 - `blink`: the lamps follow the cockpit's BLINK; `(local)` means hazards
@@ -103,6 +118,22 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
 - `not ready` at boot: SPI wiring, CS pin, or no 3V3 to the module.
 - IDs at x25 or x100 instead of x50 in `accepted`: an `osc-freq`/`oscillator=` mismatch.
 
+## First run with motors
+
+The PID needs both encoders to read the right way. Check this before driving, and
+after any change to the motor or encoder wiring:
+
+1. Motor supply on, wheels off the ground, no throttle. Turn each wheel forward by
+   hand: `speed L` / `speed R` must go **positive** for the wheel you turn.
+2. If one goes negative, add or remove `left-encoder-counts-down` /
+   `right-encoder-counts-down` in `app.overlay`.
+3. If one stays at 0, fix that encoder first. The PID can't tell a dead encoder
+   from a stalled wheel, and goes to full power for both.
+4. Give a little throttle. Both wheels must turn forward and settle near the target.
+
+A wheel reading backward faster than 100 mm/s gets the plain feedforward duty
+instead of the PID's, so a reversed encoder can't run the motor up to full power.
+
 ## Test points driven now
 
-All of this zone's rows: CAN_TX_A/B, CAN_RX_A/B, DEG_A/B, ERR, PWM_SET (every duty or brake set: once per CTRL that reaches the motor, plus the fail-safe brake), PWM_OUT (left motor PWM), DIR_A (H-bridge IN1), and RL / RR (the rear blinkers).
+All of this zone's rows: CAN_TX_A/B, CAN_RX_A/B, DEG_A/B, ERR, PWM_SET (every duty or brake set: every 10 ms while driving), PWM_OUT (left motor PWM), DIR_A (H-bridge IN1), and RL / RR (the rear blinkers).

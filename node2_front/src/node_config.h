@@ -8,8 +8,11 @@
 #define NODE_NAME     "N2"
 #define RELAY_ENABLED 1 /* N2 bridges buses when the graph or live link view requires it */
 
-/* Current sensors: {ADC1 channel, polarity, name}. Servo: PC1 = ADC1_IN11 (Lab 2). */
-#define CURRENT_CHANNELS {{11, 1, "servo"}}
+/* Current sensors: {polarity, name}; ADC channels are in the overlay. */
+#define CURRENT_CHANNELS {{1, "servo"}}
+
+/* 10 kHz, as the PCB schematic asks: the servo filter passes up to 1.6 kHz. */
+#define CURRENT_SAMPLE_US 100
 
 /* BLINK_F: this zone's blinker lamps (test points / LEDs) */
 #define BLINK_LAMP_LEFT  TP_FL

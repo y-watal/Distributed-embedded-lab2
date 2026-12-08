@@ -65,8 +65,9 @@ static void on_frame(const struct can_frame *frame, int bus)
 
 int main(void)
 {
-	printk("Lab 3 zone %s: heartbeat 0x%03x every %d ms, relay %s\n", NODE_NAME,
-	       ID_HB(NODE_SELF), HB_PERIOD_MS, RELAY_ENABLED ? "on" : "off");
+	printk("Lab 3 zone %s (%s wiring): heartbeat 0x%03x every %d ms, relay %s\n", NODE_NAME,
+	       DT_PROP(DT_PATH(zephyr_user), wiring), ID_HB(NODE_SELF), HB_PERIOD_MS,
+	       RELAY_ENABLED ? "on" : "off");
 
 	tp_init();
 	wcet_init();

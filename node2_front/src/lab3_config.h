@@ -73,6 +73,9 @@
 #define WDT_TIMEOUT_MS 250
 #define WDT_CHECK_MS   100
 
+/* MCP2515 reset and crystal start-up after power-on, before it is set up (canbus.c). */
+#define CAN_POWER_UP_MS 50
+
 /* Boot-time test point walk, ms per point; 0 skips it. */
 #define TP_WALK_MS 300
 

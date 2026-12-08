@@ -21,6 +21,10 @@ static const struct device *const can_devs[NUM_BUSES] = {
 	DEVICE_DT_GET(DT_ALIAS(can_a)),
 	DEVICE_DT_GET(DT_ALIAS(can_b)),
 };
+static const uint32_t bitrate[NUM_BUSES] = {
+	DT_PROP(DT_ALIAS(can_a), bitrate),
+	DT_PROP(DT_ALIAS(can_b), bitrate),
+};
 static const char bus_name[NUM_BUSES] = {'A', 'B'};
 static const enum tp_id tp_rx[NUM_BUSES] = {TP_CAN_RX_A, TP_CAN_RX_B};
 static const enum tp_id tp_tx[NUM_BUSES] = {TP_CAN_TX_A, TP_CAN_TX_B};
@@ -509,6 +513,19 @@ static int setup_bus(int bus)
 		return -ENODEV;
 	}
 
+	/*
+	 * Again, now that the chip is certainly awake. The driver writes the bit
+	 * timing and interrupt enables 128 us after boot and doesn't check them, but
+	 * on the PCB an MCP2515 is still in power-on reset then (10k / 100nF on
+	 * RESET, then its crystal has to start). Lost writes leave it at the wrong
+	 * bit rate with interrupts off, until the STM32 restarts by itself.
+	 */
+	ret = can_set_bitrate(dev, bitrate[bus]);
+	if (ret < 0) {
+		printk("CAN %c: can_set_bitrate failed (%d)\n", bus_name[bus], ret);
+		return ret;
+	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(catalog_filters); i++) {
 		ret = can_add_rx_filter(dev, rx_cb, (void *)(uintptr_t)bus, &catalog_filters[i]);
 		if (ret < 0) {
@@ -540,6 +557,7 @@ int canbus_init(void)
 			PRIO_DISPATCH, 0, K_NO_WAIT);
 	k_thread_name_set(&dispatch_thread_data, "dispatch");
 
+	k_msleep(CAN_POWER_UP_MS);
 	for (int bus = 0; bus < NUM_BUSES; bus++) {
 		bus_running[bus] = (setup_bus(bus) == 0);
 		atomic_set(&bus_degraded[bus], 1); /* until a heartbeat is heard */

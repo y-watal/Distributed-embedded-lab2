@@ -8,6 +8,15 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### CAN chips set up again after power-on (N2, N3)
+- **Seen:** after a power cycle with the car firmware, DEG stays on everywhere and bus A
+  is full of receive errors, while `tests/can_link` works on the same wiring.
+- **Changed:** `canbus_init()` waits 50 ms and sets the bit rate again before starting
+  each MCP2515.
+- **Why:** Zephyr's driver writes the bit timing and interrupt enables 128 us after its
+  reset command and never checks them. On the PCB the chips can still be in power-on
+  reset then, so the writes are lost. Not yet confirmed on the board.
+
 ### N2 and N3 moved to the car PCB, speed PID back on
 - **Changed:** `app.overlay` in both nodes is now the PCB. The old wiring is
   `nucleo.overlay` (`-- -DDTC_OVERLAY_FILE=nucleo.overlay`). ADC channels, current

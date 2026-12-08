@@ -6,6 +6,19 @@ bus showed afterwards. Wire formats and rules are in
 [docs/lab5_protocol.md](docs/lab5_protocol.md); the plan is in
 [roadmap.md](roadmap.md).
 
+## 2026-12-07 (uncommitted, not yet run on the Pi)
+
+### Pi pins moved to the car PCB
+- **Changed:** `testpoints.h` and `testpoints.py` default to the PCB's Pi header
+  (J301). CAN_TX_A/B, DEG_A/B, ERR, PPS, LEADER and REF_RX moved.
+  `make BOARD=breadboard` / `PI_BOARD=breadboard` keep the old wiring.
+- **Added:** CAN_RX_A/B on the Pi, and the PCB's self-test button on GPIO17. It
+  acts like wheel button 10: single press fails the zone, double press recovers.
+- **Why:** the old map drove GPIO17 (LEADER), which the PCB's button shorts to
+  GND. See docs/lab3_pin_map.md, "Pi on the car PCB".
+- **Tests:** `test_cockpit.py` checks the pin directions, the pull-up, the
+  button and the CAN_RX toggles against a file standing in for the registers.
+
 ## 2026-11-14 (uncommitted, not yet flashed)
 
 ### Relayed Raft fragments retry for a TX buffer

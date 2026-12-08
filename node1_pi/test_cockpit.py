@@ -4,10 +4,15 @@
 The two buses are socket pairs handed to the cockpit through
 COCKPIT_TEST_FD_A/B. This script plays the bus, N2 (which relays) and N3:
 it sends their heartbeats, FAULTs and FORCE, sends wheel packets like the
-Mac proxy, and checks every frame the cockpit writes.
+Mac proxy, and checks every frame the cockpit writes. A file handed over as
+COCKPIT_TEST_GPIO stands in for the Pi's GPIO registers, to check the PCB pin
+setup and press the self-test button.
 
     make && python3 test_cockpit.py          # runs anywhere Linux, no root
+
+Needs the default PCB build, not BOARD=breadboard.
 """
+import mmap
 import os
 import select
 import signal
@@ -20,10 +25,12 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import catalog as cat  # noqa: E402
+import testpoints as tp  # noqa: E402
 
 CAN_FMT = "<IB3x8s"            # struct can_frame: id, dlc, pad, data[8]
 JS = struct.Struct("<6i2i4I128s8i8i8i")
 UDP_PORT, FORCE_PORT = 18765, 18001
+GPSET0, GPCLR0, GPLEV0, PUP_PDN0 = 7, 10, 13, 57    # GPIO register words
 results = []
 
 
@@ -43,7 +50,16 @@ class Sim:
         # Lab 5: a private raft_seen.log, so a test run never touches the
         # live cockpit's display history in node1_pi/.
         self.seen_dir = tempfile.mkdtemp(prefix="cockpit_test_")
-        env = dict(os.environ, COCKPIT_TEST_FD_A=str(child["A"].fileno()),
+        gpio_path = os.path.join(self.seen_dir, "gpio")
+        with open(gpio_path, "wb") as f:
+            f.write(bytes(4096))
+        with open(gpio_path, "r+b") as f:
+            self.gpio = mmap.mmap(f.fileno(), 4096)
+        self.button(False)
+        # As an old breadboard build leaves it: the button's pin still an output.
+        self.set_reg(tp.PCB_BUTTON // 10, 1 << (tp.PCB_BUTTON % 10 * 3))
+        self.pins_driven = 0      # every GPIO seen written high or low
+        env = dict(os.environ, COCKPIT_TEST_GPIO=gpio_path, COCKPIT_TEST_FD_A=str(child["A"].fileno()),
                    COCKPIT_TEST_FD_B=str(child["B"].fileno()),
                    COCKPIT_SEEN_FILE=os.path.join(self.seen_dir, "raft_seen.log"))
         self.proc = subprocess.Popen(
@@ -69,6 +85,18 @@ class Sim:
         self.counter = 0
         self.forces = []
 
+    def reg(self, word):
+        return struct.unpack_from("<I", self.gpio, 4 * word)[0]
+
+    def set_reg(self, word, value):
+        struct.pack_into("<I", self.gpio, 4 * word, value)
+
+    def button(self, down):
+        self.set_reg(GPLEV0, 0xFFFFFFFF & ~(1 << tp.PCB_BUTTON if down else 0))
+
+    def outputs(self):
+        return {g for g in range(28) if self.reg(g // 10) >> (g % 10 * 3) & 7 == 1}
+
     def send(self, bus, can_id, data):
         try:
             self.bus[bus].send(struct.pack(CAN_FMT, can_id, 8, bytes(data)))
@@ -91,6 +119,7 @@ class Sim:
     def step(self, until):
         while time.monotonic() < until:
             now = time.monotonic()
+            self.pins_driven |= self.reg(GPSET0) | self.reg(GPCLR0)
             if now >= self.next_hb:
                 self.next_hb += 0.020
                 self.emit(1, 0x101, [0, 2, 0x10, 0, 0, 0, 0, 0])
@@ -107,6 +136,7 @@ class Sim:
                 pkt = self.counter.to_bytes(4, "little") + JS.pack(
                     steer, thr, 0, 0, 0, brk, 0, 0, *([0xFFFFFFFF] * 4), bytes(btn), *([0] * 24))
                 self.counter += 1
+                self.last_udp = time.monotonic()
                 self.udp.sendto(pkt, ("127.0.0.1", UDP_PORT))
             elif not self.wheel:
                 self.next_udp = now
@@ -154,6 +184,12 @@ def main():
         hz_gaps = [round(b[0] - a[0], 3) for a, b in zip(hz, hz[1:])]
         check("Lab 5: hazards toggle every 250 ms (2 Hz)",
               len(hz_gaps) >= 1 and all(0.22 <= g <= 0.28 for g in hz_gaps[1:] or hz_gaps), str(hz_gaps))
+
+        # 1b. PCB pins: only the test points are outputs, the button is a pulled-up input.
+        want = {gpio for gpio, _, _ in tp.PCB_POINTS.values()}
+        check("PCB outputs match testpoints.py", sim.outputs() == want, str(sorted(sim.outputs())))
+        pull = sim.reg(PUP_PDN0 + tp.PCB_BUTTON // 16) >> (tp.PCB_BUTTON % 16 * 2) & 3
+        check("button pin is an input with pull-up", tp.PCB_BUTTON not in sim.outputs() and pull == 1)
 
         # 2. Proxy starts: CTRL on every packet, state NORMAL.
         sim.wheel = (1000, 16384, 0, [])
@@ -253,8 +289,29 @@ def main():
         check("double press -> recovered, byte 3 keeps the last fault",
               st and st[-1] == (2, False, 1), str(st[-1:]))
 
+        # 9b. The PCB's self-test button: same behaviour, bounce ignored.
+        def press():
+            for down, s in ((True, .01), (False, .01), (True, .06), (False, .01), (True, .01), (False, .06)):
+                sim.button(down); sim.run(s)
+        t = time.monotonic(); press(); sim.run(0.05)
+        f1 = [f for f in sim.since(t, 0x020, "A") if f[3][1] == 1]
+        st = hb_state(sim.since(t + 0.05, 0x100, "A"))
+        check("PCB button -> one FAULT_N1 TEST_BUTTON, SYS_ERROR with local fault",
+              len(f1) == 1 and st and st[-1] == (1, True, 1), f"{len(f1)} FAULT, {st[-1:]}")
+        sim.run(0.4); press(); sim.run(0.4)
+        t = time.monotonic(); sim.run(0.1)
+        st = hb_state(sim.since(t, 0x100, "A"))
+        check("one more bouncy press does not recover", st and st[-1] == (1, True, 1), str(st[-1:]))
+        press(); press(); t = time.monotonic(); sim.run(0.1)
+        st = hb_state(sim.since(t, 0x100, "A"))
+        check("PCB button double press -> recovered", st and st[-1] == (2, False, 1), str(st[-1:]))
+        rx = {tp.PCB_POINTS["CAN_RX_" + b][0] for b in "AB"}
+        check("CAN_RX_A/B toggle, the button pin is never driven",
+              all(sim.pins_driven >> g & 1 for g in rx) and not sim.pins_driven >> tp.PCB_BUTTON & 1,
+              f"driven 0x{sim.pins_driven:08x}")
+
         # 10. Proxy stops: UDP timeout after 90 ms -> FAULT_N1 UDP_TIMEOUT.
-        sim.wheel = None; t = time.monotonic(); sim.run(0.3)
+        sim.wheel = None; t = sim.last_udp; sim.run(0.3)   # timed from the last packet
         f2 = [f for f in sim.since(t, 0x020, "A") if f[3][1] == 2]
         first = sim.since(t, 0x100, "A")
         lf = [f for f in first if f[3][1] & 0x10]

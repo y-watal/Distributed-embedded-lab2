@@ -1,5 +1,9 @@
 # Lab 3 pin map
 
+**The Pi (N1) pins in the tables below are the breadboard wiring.** The car PCB
+moves several of them, and the Pi code now defaults to the PCB; see "Pi on the
+car PCB". The Nucleo columns have not been compared with the PCB.
+
 Test points follow the row order in the Lab 3 handout ("Test points and fault
 injection"). Each node gets its own small breadboard, one signal per row,
 labeled on tape. LED rows (DEG, blinkers) drive an LED through a ~330 ohm
@@ -53,13 +57,41 @@ PC10, PC11, PC12 and PD2 on the silkscreen. LED pins drive an LED through
 next to the header on the Nucleo. The test button is the on-board blue USER
 button B1 (PC13) on both Nucleos.
 
+### Pi on the car PCB
+
+From the PCB's 40-pin Pi header, J301. `make` and the Python tools use this map;
+`make BOARD=breadboard` and `PI_BOARD=breadboard` select the breadboard one.
+
+| Signal | PCB: GPIO (header pin) | PCB test point | Breadboard: GPIO (header pin) |
+|---|---|---|---|
+| UDP_RX | GPIO5 (29) | TP301 | same |
+| CMD_TX | GPIO6 (31) | TP302 | same |
+| CAN_TX_A | GPIO12 (32) | TP311 | GPIO13 (33) |
+| CAN_TX_B | GPIO13 (33) | TP303 | GPIO19 (35) |
+| CAN_RX_A | GPIO19 (35) | TP304 | none |
+| CAN_RX_B | GPIO16 (36) | TP312 | none |
+| DEG_A (LED) | GPIO27 (13) | TP308 | GPIO26 (37) |
+| DEG_B (LED) | GPIO22 (15) | TP309 | GPIO16 (36) |
+| ERR (LED) | GPIO23 (16) | TP310 | GPIO20 (38) |
+| Self-test button S301, **input** | GPIO17 (11) | TP307 | none |
+| PPS | GPIO26 (37) | not routed | GPIO12 (32) |
+| SYNC | GPIO21 (40) | not routed | same |
+| LEADER | GPIO20 (38) | not routed | GPIO17 (11) |
+| REF_RX | GPIO18 (12) | not routed | GPIO27 (13) |
+
+- The button shorts GPIO17 to GND with no series resistor, so nothing may drive
+  that pin. A breadboard build does (LEADER): never run one on the PCB.
+- The PCB has no pull-up on the button; the code turns on the Pi 4's internal one.
+- "Not routed" signals reach the J301 header pin and stop there.
+- The CAN controllers' SPI, chip-select and interrupt pins are the same on both.
+
 ### What each point does
 
 | Point | Toggles / level |
 |---|---|
 | UDP_RX, CMD_TX | Toggle on reception of a UDP update and on the command's CAN write |
 | CAN_TX_A / CAN_TX_B | Toggle on the call that queues a frame on that controller |
-| CAN_RX_A / CAN_RX_B | Toggle when dispatch sees a frame from that controller, after the SPI read |
+| CAN_RX_A / CAN_RX_B | Toggle when dispatch sees a frame from that controller, after the SPI read. On the Pi (PCB only): when `cockpit` reads an N2 or N3 frame it uses from that bus |
 | RELAY_TX | Toggle when the relay queues a forwarded frame on the other bus |
 | DEG_A / DEG_B | On while that bus is degraded at this node (R4.7) |
 | ERR | High while the zone is in the error state |

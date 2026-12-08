@@ -16,8 +16,8 @@ stream from the Mac proxy and drives both CAN buses:
   degraded is skipped for everything but heartbeats. (`--flush` additionally
   bounces the interface with `ip link` to drop stale queued frames; off by
   default, since a failed bounce leaves the interface down.)
-- **Faults**: wheel button 10 = cockpit test button (single press fails the
-  zone, double press recovers); no wheel packet for 90 ms = UDP_TIMEOUT. Both
+- **Faults**: wheel button 10 or the PCB's self-test button S301 = cockpit test
+  button (single press fails the zone, double press recovers); no wheel packet for 90 ms = UDP_TIMEOUT. Both
   send FAULT_N1 and set LOCAL_FAULT in HB_N1. A FAULT or LOCAL_FAULT from N2/N3
   puts the cockpit in SYS_ERROR until that zone's heartbeat clears it.
 - **FORCE** from N2 is forwarded to the proxy over UDP (port 8001 of whoever
@@ -26,7 +26,8 @@ stream from the Mac proxy and drives both CAN buses:
   bad CRC), or send SIGUSR2 / SIGUSR1. A wheel value outside Lab 2's range
   (the proxy's fault button) also goes out as out-of-range steering.
 - **Test points** (`testpoints.h`): UDP_RX on each wheel packet, CMD_TX right
-  after the CTRL write to bus A, CAN_TX_A/B on every frame written, DEG_A/B, ERR.
+  after the CTRL write to bus A, CAN_TX_A/B on every frame written, CAN_RX_A/B on
+  every N2/N3 frame read (PCB only), DEG_A/B, ERR.
 
 ## One-time setup
 
@@ -46,12 +47,17 @@ dmesg | grep -i mcp251     # both controllers should probe
 ## Build and run
 
 ```
-make
+make                              # pins for the car PCB
+make BOARD=breadboard             # or: the old breadboard wiring
 ./can_up.sh                       # reset both chips, both interfaces up at 500 kbit/s
 ./cockpit                         # refuses to start if can0/can1 are down
 sudo ./cockpit --rt 80 --cpu 3    # SCHED_FIFO + pinned to core 3, for latency runs
 ./cockpit --help                  # ports, interfaces, options
 ```
+
+**Never run a breadboard build on the PCB.** It drives GPIO17 high while the Pi
+leads, and the PCB's self-test button shorts GPIO17 to GND. `cockpit` prints
+`Pi pins: PCB` or `Pi pins: breadboard` at start.
 
 On the Mac, run the proxy as in Lab 2, pointed at the Pi:
 `python3 mac/mac_proxy.py --remote <pi-ip> --listen <mac-ip> --interval-ms 20`.
@@ -137,10 +143,10 @@ start. When you use `candump` or `cansend` by hand, check that line (or
 ## Testing without CAN hardware
 
 `python3 test_cockpit.py` runs `./cockpit` against two simulated buses (socket
-pairs) and plays N2 and N3 plus the proxy: 25 checks covering CTRL contents and
-CRC, the state machine, BLINK timing, turn-signal cancel, fault injection,
-FAULT handling, FORCE forwarding, a degraded bus, the test button and the
-wheel timeout. Runs on any Linux machine, no root.
+pairs) and plays N2 and N3 plus the proxy: 35 checks covering the PCB pin
+setup, CTRL contents and CRC, the state machine, BLINK timing, turn-signal
+cancel, fault injection, FAULT handling, FORCE forwarding, a degraded bus, both
+test buttons and the wheel timeout. Needs the default PCB build. Runs on any Linux machine, no root.
 
 ## Other tools here
 
@@ -149,6 +155,9 @@ wheel timeout. Runs on any Linux machine, no root.
 - `catalog.py` / `catalog_pi.h`: the message catalog in Python and C.
 
 ## Wiring (Pi header -> XIAO CAN module)
+
+The PCB has its own MCP2515s (16 MHz) on the same Pi pins, so `config.txt` is the
+same for both.
 
 | Module pin | Function | CAN A module (can0) | CAN B module (can1) |
 |---|---|---|---|
@@ -164,22 +173,30 @@ it is now the can1 interrupt, so move that debug pin before reusing the code.
 
 ## Test points
 
-| Row | Signal | GPIO (header pin) |
-|---:|---|---|
-| 1, 2 | GND | pins 39, 34 |
-| 3 | UDP_RX | GPIO5 (29) |
-| 4 | CMD_TX | GPIO6 (31) |
-| 5 | CAN_TX_A | GPIO13 (33) |
-| 6 | CAN_TX_B | GPIO19 (35) |
-| 7 | DEG_A (LED) | GPIO26 (37) |
-| 8 | DEG_B (LED) | GPIO16 (36) |
-| 9 | ERR (added) | GPIO20 (38) |
+| Signal | PCB: GPIO (header pin), test point | Breadboard: GPIO (header pin), row |
+|---|---|---|
+| UDP_RX | GPIO5 (29), TP301 | GPIO5 (29), row 3 |
+| CMD_TX | GPIO6 (31), TP302 | GPIO6 (31), row 4 |
+| CAN_TX_A | GPIO12 (32), TP311 | GPIO13 (33), row 5 |
+| CAN_TX_B | GPIO13 (33), TP303 | GPIO19 (35), row 6 |
+| CAN_RX_A | GPIO19 (35), TP304 | - |
+| CAN_RX_B | GPIO16 (36), TP312 | - |
+| DEG_A (LED) | GPIO27 (13), TP308 | GPIO26 (37), row 7 |
+| DEG_B (LED) | GPIO22 (15), TP309 | GPIO16 (36), row 8 |
+| ERR (LED on the PCB) | GPIO23 (16), TP310 | GPIO20 (38), row 9 |
+| Self-test button (input) | GPIO17 (11), TP307 | - |
+
+The Lab 5 pins (PPS, SYNC, LEADER, REF_RX) are in
+[docs/lab3_pin_map.md](../docs/lab3_pin_map.md), "Lab 5 pins".
+
+- The Python tools use the PCB pins too; run them with `PI_BOARD=breadboard` for the
+  old wiring.
 
 - `./testpoints.py` drives each point high for 300 ms in turn so you can check the wiring;
   `can_test.py` does the same at start-up unless given `--no-walk`.
 - `testpoints.py` is the Python module (lgpio). `testpoints.h` is the same thing for C
   (`tp_init()`, `tp_toggle(TP_UDP_RX)`, `tp_set(TP_ERR, 1)`), using `/dev/gpiomem` like Lab 2,
   for the cockpit program.
-- In `can_test.py`: CAN_TX_A/B toggle per send, DEG_A/B are on while N2 and N3 are both
+- In `can_test.py`: CAN_TX_A/B toggle per send, CAN_RX_A/B per frame received, DEG_A/B are on while N2 and N3 are both
   silent on that bus for 60 ms, and ERR is on while N2 or N3 is silent on both buses.
   UDP_RX and CMD_TX are only exercised by the walk until the cockpit code exists.

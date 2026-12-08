@@ -13,6 +13,15 @@ endif
 ifneq ($(SEED),)
 CFLAGS += -DRAFT_ELECTION_SEED=$(SEED)u
 endif
+# Pi pins (testpoints.h):
+#   make                      the car PCB
+#   make BOARD=breadboard     old breadboard wiring; never run it on the PCB
+BOARD ?= pcb
+ifeq ($(BOARD),breadboard)
+CFLAGS += -DPI_BREADBOARD
+else ifneq ($(BOARD),pcb)
+$(error BOARD=$(BOARD): use pcb or breadboard)
+endif
 # Rebuild when those flags change.
 FLAGS_STAMP := .build_flags
 $(shell echo '$(CFLAGS)' | cmp -s - $(FLAGS_STAMP) || echo '$(CFLAGS)' > $(FLAGS_STAMP))

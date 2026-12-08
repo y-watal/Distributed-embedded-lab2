@@ -5,14 +5,16 @@
  *                                      immediately (R4.4); blinker and test
  *                                      button logic after the writes
  *   timer     every 20 ms HB_N1; every 5 ms HB_MON (DEG_A/B, peers, zone
- *             state, ERR, UDP timeout), BLINK (mode; phase from global time), FAULT_N1
+ *             state, ERR, UDP timeout), BLINK (mode; phase from global time), FAULT_N1;
+ *             also polls the PCB's self-test button
  *   can_rx    both buses: heartbeats, FAULT_N2/N3, FORCE -> UDP to the proxy
  *   report    console summary once a second
  *   stdin     typed commands (fault injection, test button)
  *
  * Test points (testpoints.h): UDP_RX toggles when a wheel packet arrives,
- * CAN_TX_A/B on every frame written to that bus, CMD_TX right after the CTRL
- * write to bus A, DEG_A/B and ERR as levels.
+ * CAN_TX_A/B on every frame written to that bus, CAN_RX_A/B on every N2/N3
+ * frame read from it (PCB only), CMD_TX right after the CTRL write to bus A,
+ * DEG_A/B and ERR as levels.
  *
  * Build: make     Run: sudo ./cockpit [--rt 80 --cpu 3]   (see --help)
  */
@@ -80,6 +82,7 @@ enum blink_mode { BLINK_OFF = 0, BLINK_MODE_LEFT = 1, BLINK_MODE_RIGHT = 2, BLIN
 static const char *const blink_names[] = {"off", "LEFT", "RIGHT", "HAZARD"};
 static const char *const zone_names[] = {"BOOT", "SYS_ERROR", "NORMAL", "ISOLATED"};
 static const int tp_tx[NUM_BUSES] = {TP_CAN_TX_A, TP_CAN_TX_B};
+static const int tp_rx[NUM_BUSES] = {TP_CAN_RX_A, TP_CAN_RX_B};
 static const int tp_deg[NUM_BUSES] = {TP_DEG_A, TP_DEG_B};
 
 /* ---- Options ---- */
@@ -492,11 +495,57 @@ static void flush_bus(int bus)
 // 	}
 // }
 
-/* Lab 2 blinkers.c and the self-test button, after the CTRL is out. lock held. */
+/*
+ * One debounced press of wheel button 10 or the PCB's self-test button: single
+ * press = cockpit test fault, double press = recover. lock held.
+ */
+static void test_button_press(uint64_t now)
+{
+	static bool exit_pending;
+	static uint64_t first_exit_ns;
+
+	if (!test_fault) {
+		test_fault = true;
+		test_fault_ns = now;
+		exit_pending = false;
+		raft_node_report_event((struct raft_event){RAFT_EVENT_APPLICATION, NODE_N1,
+			RAFT_BUS_NONE, RAFT_APP_TEST_FAULT_ON}); /* Lab 5 EVENT */
+	} else if (exit_pending && now - first_exit_ns <= DOUBLE_PRESS_NS) {
+		test_fault = false;
+		exit_pending = false;
+		raft_node_report_event((struct raft_event){RAFT_EVENT_APPLICATION, NODE_N1,
+			RAFT_BUS_NONE, RAFT_APP_TEST_FAULT_OFF});
+	} else {
+		first_exit_ns = now;
+		exit_pending = true;
+	}
+}
+
+/*
+ * The PCB's self-test button, polled every 5 ms. A press counts at once, but
+ * only after 30 ms released, so bounce on either edge is ignored, and so is a
+ * button already held at start-up. lock held.
+ */
+static void poll_test_button(uint64_t now)
+{
+	static uint64_t last_down_ns;
+
+	if (last_down_ns == 0) {
+		last_down_ns = now;
+	}
+	if (tp_button_down()) {
+		if (now - last_down_ns >= BUTTON_DEBOUNCE_NS) {
+			test_button_press(now);
+		}
+		last_down_ns = now;
+	}
+}
+
+/* Lab 2 blinkers.c and wheel button 10, after the CTRL is out. lock held. */
 static void wheel_logic(int32_t steer, bool b4, bool b5, bool b10, uint64_t now)
 {
-	static bool prev_b4, prev_b5, prev_b10, armed, exit_pending;
-	static uint64_t last_b10_ns, first_exit_ns;
+	static bool prev_b4, prev_b5, prev_b10, armed;
+	static uint64_t last_b10_ns;
 	bool right_press = b4 && !prev_b4;
 	bool left_press = b5 && !prev_b5;
 	bool test_press = b10 && !prev_b10 && now - last_b10_ns >= BUTTON_DEBOUNCE_NS;
@@ -505,27 +554,9 @@ static void wheel_logic(int32_t steer, bool b4, bool b5, bool b10, uint64_t now)
 	prev_b5 = b5;
 	prev_b10 = b10;
 
-	/* Button 10: single press = cockpit test fault, double press = recover. */
 	if (test_press) {
 		last_b10_ns = now;
-		if (!test_fault) {
-			test_fault = true;
-			test_fault_ns = now;
-			exit_pending = false;
-			raft_node_report_event((struct raft_event){RAFT_EVENT_APPLICATION, NODE_N1,
-				RAFT_BUS_NONE, RAFT_APP_TEST_FAULT_ON}); /* Lab 5 EVENT */
-		} else if (exit_pending && now - first_exit_ns <= DOUBLE_PRESS_NS) {
-			test_fault = false;
-			exit_pending = false;
-			raft_node_report_event((struct raft_event){RAFT_EVENT_APPLICATION, NODE_N1,
-				RAFT_BUS_NONE, RAFT_APP_TEST_FAULT_OFF});
-		} else {
-			first_exit_ns = now;
-			exit_pending = true;
-		}
-	}
-	if (exit_pending && now - first_exit_ns > DOUBLE_PRESS_NS) {
-		exit_pending = false;
+		test_button_press(now);
 	}
 
 	/* Turn signals: only while NORMAL (otherwise hazards). */
@@ -676,6 +707,10 @@ static void *can_rx_thread(void *arg)
 					continue;
 				}
 				uint32_t id = f.can_id & CAN_SFF_MASK;
+
+				if (catalog_sender(id) != NODE_N1) { /* not our own Raft echo */
+					tp_toggle(tp_rx[bus]);
+				}
 				if (catalog_is_raft(id) && f.can_dlc == FRAME_DLC) {
 					/* skip our own frames: Raft-socket echo, N2 relay */
 					if (catalog_sender(id) != NODE_N1) {
@@ -951,6 +986,7 @@ static void *timer_thread(void *arg)
 		next_mon += MONITOR_PERIOD_NS;
 
 		pthread_mutex_lock(&lock);
+		poll_test_button(now);
 		monitor(now);
 		enum blink_mode mode = zone == ZONE_NORMAL ? selected : BLINK_HAZARD;
 		uint64_t mode_t = mode_event_ns;
@@ -1276,6 +1312,9 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (tp_init() < 0) {
 		perror("test points: /dev/gpiomem (continuing without them)");
+	} else {
+		printf("Pi pins: %s%s\n", TP_BOARD,
+		       TP_BUTTON >= 0 && !tp_button_ready ? " (not a Pi 4: self-test button off)" : "");
 	}
 	tp_set(TP_ERR, 1);
 	tp_set(TP_DEG_A, 1);

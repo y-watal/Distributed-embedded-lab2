@@ -15,7 +15,8 @@ With N2 relaying, N2 forwards one copy of every N1/N3 frame to the other bus,
 so one bus carries N3's heartbeat twice and N1's own heartbeat comes back as
 "echo" (which bus depends on which copy N2 sees first).
 
-Test points (testpoints.py): CAN_TX_A/B per send; DEG_A/B on while no other
+Test points (testpoints.py): CAN_TX_A/B per send; CAN_RX_A/B per frame from
+another node (PCB only); DEG_A/B on while no other
 node's heartbeat was heard on that bus for 44 ms; ERR on until both other zones
 have been heard, and while either is missing on both buses for 66 ms.
 
@@ -84,13 +85,15 @@ peer_alive = {n: False for n in PEERS}
 zone_state = ZONE_BOOT
 
 
-def rx_loop(name, bus, stop):
+def rx_loop(name, bus, stop, tp):
     while not stop.is_set():
         msg = bus.recv(timeout=0.2)
         if msg is None or msg.is_error_frame or msg.dlc == 0:
             continue
         can_id, now = msg.arbitration_id, time.monotonic()
         sender = SENDER.get(can_id)
+        if sender != SELF:
+            tp.toggle("CAN_RX_" + name)
         with lock:
             rx_raw[name][can_id] = rx_raw[name].get(can_id, 0) + 1
             if sender == SELF:          # our own frame, relayed back by N2
@@ -210,7 +213,7 @@ def main():
         tp.set(p, 1)
 
     stop = threading.Event()
-    threads = [threading.Thread(target=rx_loop, args=(n, b, stop), daemon=True)
+    threads = [threading.Thread(target=rx_loop, args=(n, b, stop, tp), daemon=True)
                for n, b in buses.items()]
     for t in threads:
         t.start()

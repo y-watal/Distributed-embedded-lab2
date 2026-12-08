@@ -1,0 +1,2 @@
+/* The rear node's own pins and clock, so this tests what the real firmware uses. */
+#include "../../node3_rear/app.overlay"

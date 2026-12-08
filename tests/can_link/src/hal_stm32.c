@@ -29,12 +29,8 @@ static const struct gpio_dt_spec led[2] = {
 	GPIO_DT_SPEC_GET(ZU, deg_b_gpios),
 };
 
-static const struct gpio_dt_spec motor_in[] = {
-	GPIO_DT_SPEC_GET_BY_IDX(ZU, hbridge_gpios, 0),
-	GPIO_DT_SPEC_GET_BY_IDX(ZU, hbridge_gpios, 1),
-	GPIO_DT_SPEC_GET_BY_IDX(ZU, hbridge_gpios, 2),
-	GPIO_DT_SPEC_GET_BY_IDX(ZU, hbridge_gpios, 3),
-};
+static const struct gpio_dt_spec err_led = GPIO_DT_SPEC_GET(ZU, err_gpios);
+static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 
 static void on_irq(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
@@ -48,12 +44,15 @@ int hal_init(void)
 	const struct device *gpiob = DEVICE_DT_GET(DT_NODELABEL(gpiob));
 	int ret = 0;
 
-	/* Motors off: ENA (PB9) and ENB (PB8) low, then the H-bridge inputs. */
+#ifdef NODE_FRONT
+	ret |= gpio_pin_configure(gpiob, 0, GPIO_OUTPUT_LOW); /* no servo pulses */
+#else
+	/* Motors off: ENA (PB9) and ENB (PB8). */
 	ret |= gpio_pin_configure(gpiob, 9, GPIO_OUTPUT_LOW);
 	ret |= gpio_pin_configure(gpiob, 8, GPIO_OUTPUT_LOW);
-	for (size_t i = 0; i < ARRAY_SIZE(motor_in); i++) {
-		ret |= gpio_pin_configure_dt(&motor_in[i], GPIO_OUTPUT_INACTIVE);
-	}
+#endif
+	ret |= gpio_pin_configure_dt(&err_led, GPIO_OUTPUT_INACTIVE);
+	ret |= gpio_pin_configure_dt(&button, GPIO_INPUT);
 
 	for (int i = 0; i < 2; i++) {
 		if (!spi_is_ready_dt(&bus[i])) {
@@ -105,4 +104,14 @@ uint32_t hal_int_edges(int chip)
 void hal_led(int chip, bool on)
 {
 	gpio_pin_set_dt(&led[chip], on);
+}
+
+void hal_quiet_led(bool on)
+{
+	gpio_pin_set_dt(&err_led, on);
+}
+
+bool hal_button(void)
+{
+	return gpio_pin_get_dt(&button) == 1;
 }

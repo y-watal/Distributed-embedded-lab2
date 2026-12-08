@@ -1,12 +1,14 @@
 /*
- * Rear node (N3) CAN test. Checks each MCP2515 on its own, then talks to the Pi.
- * The plan and how to read the results: README.md.
+ * CAN link test for the front (N2) and rear (N3) STM32s: flash both, then watch them
+ * talk to each other, and to the Pi if it's there. Plan and results: README.md.
  *
+ * At boot, each MCP2515 on its own:
  *   SPI      registers written and read back, and each chip select reaches its own chip
  *   CRYSTAL  a frame timed in the chip's internal loopback, which ignores the bus
  *   INT      the chip's interrupt line reaches the STM32
  *   LINE     the receive line goes idle (listen-only: nothing is sent)
- *   then     5A1 (bus A) / 5B1 (bus B) ten times a second; 123 is answered with 5A2 / 5B2
+ * Then a beacon on each bus ten times a second, which says whether this node hears the
+ * other one. Ping 123 is answered. The self-test button switches sending off and on.
  */
 #include <stdio.h>
 #include <string.h>
@@ -65,14 +67,36 @@ static enum result result[2][NUM_TESTS];
 static char detail[2][NUM_TESTS][72];
 static bool clock_runs[2];
 
+#ifdef NODE_FRONT
+#define ME       "FRONT"
+#define PEER     "rear"
+#define MY_TAG   "FRNT"
+#define MY_ID    5 /* 5A5 / 5B5, replies 5A6 / 5B6 */
+#define PEER_ID  1
+#else
+#define ME       "REAR"
+#define PEER     "front"
+#define MY_TAG   "REAR"
+#define MY_ID    1 /* 5A1 / 5B1, replies 5A2 / 5B2 */
+#define PEER_ID  5
+#endif
+#define BASE_ID(c)     ((c) ? 0x5B0 : 0x5A0)
+#define PEER_TIMEOUT_MS 500
+
 struct link {
 	bool running;
-	uint8_t count;
-	uint32_t ok, unacked, rx, replies;
+	uint8_t seq;
+	/* since the last report */
+	uint32_t ok, unacked, busoff, from_peer, lost, others, replies, rx_errors;
 	uint8_t last_tx_flags;
+	bool was_busoff;
+	/* the other STM32 */
+	bool peer_seen, peer_hears_me;
+	uint8_t peer_seq;
+	uint32_t peer_ms;
 };
 static struct link link[2];
-static const uint16_t beacon_id[2] = {0x5A1, 0x5B1};
+static bool quiet; /* listen-only on both buses */
 
 /* ---- MCP2515 access ---- */
 
@@ -388,12 +412,33 @@ static void test_line(int c)
 	set_result(c, T_LINE, garbled > good ? FAIL : PASS);
 }
 
-/* ---- Talking to the Pi ---- */
+/* ---- Talking to the other nodes ---- */
+
+static bool peer_alive(int c)
+{
+	return link[c].peer_seen && k_uptime_get_32() - link[c].peer_ms < PEER_TIMEOUT_MS;
+}
 
 static void link_start(int c)
 {
 	configure(c, CNF1_500K, IF_RX0 | IF_RX1 | IF_TX0);
-	link[c].running = set_mode(c, MODE_NORMAL, 50);
+	/* A dead SPI reads all zeros, which looks like normal mode. */
+	link[c].running = result[c][T_SPI] == PASS &&
+			  set_mode(c, quiet ? MODE_LISTEN : MODE_NORMAL, 50);
+}
+
+static void on_peer(int c, const uint8_t *data)
+{
+	struct link *l = &link[c];
+
+	if (peer_alive(c)) {
+		l->lost += (uint8_t)(data[7] - l->peer_seq - 1);
+	}
+	l->peer_seen = true;
+	l->peer_seq = data[7];
+	l->peer_hears_me = data[5] != 0;
+	l->peer_ms = k_uptime_get_32();
+	l->from_peer++;
 }
 
 static void link_receive(int c, int rxb)
@@ -405,24 +450,31 @@ static void link_receive(int c, int rxb)
 
 	uint16_t id = (f[0] << 3) | (f[1] >> 5);
 	uint8_t dlc = MIN(f[4] & 0x0F, 8);
+	bool extended = f[1] & BIT(3);
 
-	if (++link[c].rx <= 20 || id == ID_PING) {
-		printk("  %c received %03x [%u]", 'A' + c, id, dlc);
-		for (int i = 0; i < dlc; i++) {
-			printk(" %02x", f[5 + i]);
-		}
-		printk("\n");
+	if (!extended && id == BASE_ID(c) + PEER_ID && dlc == 8) {
+		on_peer(c, f + 5);
+		return;
 	}
-	if (id == ID_PING && !(f[1] & BIT(3)) && !(rd1(c, R_TXB(1)) & TX_REQ)) {
-		send(c, 1, beacon_id[c] + 1, f + 5, dlc);
+	link[c].others++;
+	if (extended || id != ID_PING) {
+		return;
+	}
+	printk("  %c ping 123 received, %u bytes\n", 'A' + c, dlc);
+	if (!quiet && !(rd1(c, R_TXB(1)) & TX_REQ)) {
+		send(c, 1, BASE_ID(c) + MY_ID + 1, f + 5, dlc);
 		link[c].replies++;
 	}
 }
 
 static void link_poll(int c)
 {
-	uint8_t f = rd1(c, R_CANINTF);
+	uint8_t f, off;
 
+	if (!link[c].running) {
+		return;
+	}
+	f = rd1(c, R_CANINTF);
 	if (f & IF_RX0) {
 		link_receive(c, 0);
 	}
@@ -430,58 +482,112 @@ static void link_poll(int c)
 		link_receive(c, 1);
 	}
 	if (f & IF_TX0) {
-		bitmod(c, R_CANINTF, IF_TX0, 0);
 		link[c].ok++;
 	}
-	if (f & ~(IF_RX0 | IF_RX1 | IF_TX0)) {
-		bitmod(c, R_CANINTF, f & ~(IF_RX0 | IF_RX1 | IF_TX0), 0);
+	link[c].rx_errors += (f & IF_MERR) != 0;
+	f &= ~(IF_RX0 | IF_RX1);
+	if (f) {
+		bitmod(c, R_CANINTF, f, 0);
 	}
+	off = rd1(c, R_EFLG) & BIT(5);
+	link[c].busoff += off && !link[c].was_busoff;
+	link[c].was_busoff = off;
 }
 
 static void link_beacon(int c)
 {
-	uint8_t data[8] = {'R', 'E', 'A', 'R', 'A' + c, 0, 0, link[c].count++};
-	uint8_t ctrl = rd1(c, R_TXB(0));
+	struct link *l = &link[c];
+	uint8_t data[8] = {MY_TAG[0], MY_TAG[1], MY_TAG[2], MY_TAG[3], 'A' + c, peer_alive(c)};
+	uint8_t ctrl;
 
-	if (ctrl & TX_REQ) { /* the last one was never acknowledged: drop it */
-		link[c].unacked++;
-		link[c].last_tx_flags = ctrl;
+	if (!l->running || quiet) {
+		return;
+	}
+	ctrl = rd1(c, R_TXB(0));
+	if (ctrl & TX_REQ) { /* the last one never went out: drop it */
 		bitmod(c, R_TXB(0), TX_REQ, 0);
 		k_msleep(1);
-		link_poll(c); /* it may just have gone out */
+		l->unacked++;
+		l->last_tx_flags = ctrl;
 	}
 	if (!(rd1(c, R_TXB(0)) & TX_REQ)) {
-		send(c, 0, beacon_id[c], data, sizeof(data));
+		data[7] = l->seq++;
+		send(c, 0, BASE_ID(c) + MY_ID, data, sizeof(data));
 	}
+}
+
+static const char *verdict(int c)
+{
+	const struct link *l = &link[c];
+
+	if (!l->running) {
+		return result[c][T_SPI] != PASS ? "NOT RUNNING: SPI failed" :
+		       !clock_runs[c]		? "NOT RUNNING: no clock" :
+						  "NOT RUNNING: line never idle";
+	}
+	if (quiet) {
+		return peer_alive(c) ? "QUIET, hears the " PEER " node" : "QUIET, hears nothing";
+	}
+	if (l->busoff) {
+		return "BAD: can't send (bus-off)";
+	}
+	if (!peer_alive(c)) {
+		return l->ok ? "NO " PEER " node, but someone acknowledges" : "ALONE: nobody answers";
+	}
+	if (!l->peer_hears_me) {
+		return "ONE WAY: the " PEER " node doesn't hear me";
+	}
+	return l->lost ? "WEAK: both ways, but losing messages" : "GOOD: both ways";
 }
 
 static void link_report(int c)
 {
-	uint8_t e[2], eflg = rd1(c, R_EFLG);
-	struct link *l = &link[c];
+	uint8_t e[2];
+	struct link l = link[c];
+	const char *v = verdict(c);
 
-	rd(c, R_TEC, e, 2);
-	if (!l->running) {
-		printk("  %c NOT RUNNING: %s\n", 'A' + c,
-		       result[c][T_SPI] != PASS ? "SPI failed" :
-		       !clock_runs[c] ? "no clock" : "line never idle");
-	} else {
-		printk("  %c sent %u ok, %u unacknowledged%s%s | received %u, replied %u | tec %u rec %u%s\n",
-		       'A' + c, l->ok, l->unacked,
-		       l->unacked && (l->last_tx_flags & TX_ERR) ? " (tx error)" : "",
-		       l->unacked && (l->last_tx_flags & TX_MLOA) ? " (line held low)" : "", l->rx,
-		       l->replies, e[0], e[1], eflg & BIT(5) ? " BUS-OFF" : "");
+	link[c].ok = link[c].unacked = link[c].busoff = link[c].from_peer = link[c].lost = 0;
+	link[c].others = link[c].replies = link[c].rx_errors = 0;
+	hal_led(c, !(l.running && !quiet && !l.busoff && peer_alive(c) && l.peer_hears_me));
+
+	printk("  %c %s\n", 'A' + c, v);
+	if (!l.running) {
+		return;
 	}
-	hal_led(c, !(l->running && l->ok));
-	l->ok = l->unacked = l->rx = l->replies = 0;
-	if (eflg & 0xC0) {
+	link_poll(0); /* printing is slow: don't let the receive buffers fill */
+	link_poll(1);
+	rd(c, R_TEC, e, 2);
+	printk("      sent %u ok, %u not%s%s, bus-off %u | " PEER " %u, lost %u | other %u, errors %u | "
+	       "tec %u rec %u\n",
+	       l.ok, l.unacked, l.unacked && (l.last_tx_flags & TX_ERR) ? " (tx error)" : "",
+	       l.unacked && (l.last_tx_flags & TX_MLOA) ? " (line held low)" : "", l.busoff,
+	       l.from_peer, l.lost, l.others, l.rx_errors, e[0], e[1]);
+	link_poll(0);
+	link_poll(1);
+	if (rd1(c, R_EFLG) & 0xC0) {
 		bitmod(c, R_EFLG, 0xC0, 0);
 	}
 }
 
+/* Self-test button: stop sending on both buses, or start again. */
+static void check_button(void)
+{
+	static int held;
+
+	held = hal_button() ? held + 1 : 0;
+	if (held != 30) { /* once per press, after 30 ms */
+		return;
+	}
+	quiet = !quiet;
+	hal_quiet_led(quiet);
+	printk("\n*** " ME " is now %s ***\n\n", quiet ? "QUIET (listen-only)" : "SENDING");
+	link_start(0);
+	link_start(1);
+}
+
 static void print_results(void)
 {
-	printk("\nRESULTS (wiring checks, done at boot)\n");
+	printk("\nRESULTS, " ME " node (wiring checks, done at boot)\n");
 	for (int c = 0; c < 2; c++) {
 		for (int t = 0; t < NUM_TESTS; t++) {
 			printk("  %c %-8s %s  %s\n", 'A' + c, test_name[t], result_name[result[c][t]],
@@ -493,7 +599,7 @@ static void print_results(void)
 
 int main(void)
 {
-	printk("\n*** REAR CAN TEST (not the car firmware) ***\n");
+	printk("\n*** CAN LINK TEST, " ME " node (not the car firmware) ***\n");
 	if (hal_init() != 0) {
 		printk("pin or SPI setup failed\n");
 		return 0;
@@ -511,23 +617,30 @@ int main(void)
 		}
 	}
 	print_results();
-	printk("Sending 5A1 on bus A and 5B1 on bus B. Send 123 from the Pi to get a reply.\n");
+	printk("Sending %03x on bus A and %03x on bus B\n", BASE_ID(0) + MY_ID, BASE_ID(1) + MY_ID);
 	for (int c = 0; c < 2; c++) {
 		link_start(c);
 	}
 
-	for (uint32_t ms = 1;; ms++) {
+	int64_t next_beacon = k_uptime_get(), next_report = next_beacon + 1000;
+	int64_t next_results = next_beacon + 15000;
+
+	for (;;) {
 		k_msleep(1);
-		for (int c = 0; c < 2; c++) {
-			if (link[c].running) {
-				link_poll(c);
-				if (ms % 100 == 0) {
-					link_beacon(c);
-				}
-			}
+		check_button();
+		link_poll(0);
+		link_poll(1);
+
+		int64_t now = k_uptime_get();
+
+		if (now >= next_beacon) {
+			next_beacon += 100;
+			link_beacon(0);
+			link_beacon(1);
 		}
-		if (ms % 1000 == 0) {
-			printk("[%us]\n", k_uptime_seconds());
+		if (now >= next_report) {
+			next_report += 1000;
+			printk("[" ME " %us]\n", k_uptime_seconds());
 			for (int c = 0; c < 2; c++) {
 				link_report(c);
 				if (!link[c].running) {
@@ -535,7 +648,8 @@ int main(void)
 				}
 			}
 		}
-		if (ms % 15000 == 0) {
+		if (now >= next_results) {
+			next_results += 15000;
 			print_results();
 		}
 	}

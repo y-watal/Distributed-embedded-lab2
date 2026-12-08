@@ -1,0 +1,2 @@
+/* The front node's own pins and clock, so this tests what the real firmware uses. */
+#include "../../node2_front/app.overlay"

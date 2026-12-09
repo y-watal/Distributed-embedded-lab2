@@ -67,6 +67,21 @@ their own (`log.c`), so a slow terminal can't hold up the heartbeat or Raft. If 
 overflows, lines are dropped with a note saying how many. For timing work, also run with
 `--rt`, and send the output to a file: `sudo ./cockpit --rt 80 --cpu 3 > cockpit.log`.
 
+**Raft history:** `raft.log`, in the folder `cockpit` is started from, keeps the Pi
+zone's Raft history across runs (`COCKPIT_RAFT_LOG=path` to put it elsewhere). Each run
+starts with a `=== cockpit started ... ===` line; after it, every Raft line the cockpit
+prints (committed entries, `(replayed)` catch-up, snapshots, `>> RAFT` messages with
+`RAFT_DEBUG`) and each term / leader / role change, each with the date and time:
+
+```
+2026-12-09 16:31:11.799 === cockpit started 2026-12-09 16:31:11: Raft N1, 0 entries already in raft_seen.log ===
+2026-12-09 16:31:12.102 [N1 0.303s] >> RAFT term 1: leader N1, N1 LEADER
+```
+
+It is written by the same background thread as the console, so it never holds up
+Raft. It only grows: delete it to start over. (`raft_seen.log` is something else: a
+binary record the cockpit uses to avoid re-showing entries after a restart.)
+
 While it runs, type `m` / `r` (corrupt the next CTRL), `t` / `c` (cockpit test
 fault on / off), `q` to quit. Once a second it prints:
 

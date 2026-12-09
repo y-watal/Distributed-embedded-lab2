@@ -49,6 +49,13 @@ static uint32_t start_ms;
  * then live events. A fresh cluster (this node takes term 1 at boot) clears it.
  */
 #define SEEN_FILE_DEFAULT "raft_seen.log"
+
+/*
+ * raft.log (in the working directory; COCKPIT_RAFT_LOG overrides): the Pi zone's
+ * readable Raft history, appended across runs. Every line above that the cockpit
+ * prints for Raft, plus each term / leader / role change, with the wall-clock time.
+ */
+#define RAFT_LOG_DEFAULT "raft.log"
 static const char *seen_path = SEEN_FILE_DEFAULT; /* COCKPIT_SEEN_FILE overrides */
 struct seen_record {
 	uint32_t term;
@@ -86,7 +93,34 @@ static void debug_line(void *ctx, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(text, sizeof(text), fmt, ap);
 	va_end(ap);
-	log_line("[N1 %.3fs] >> RAFT %s", since_start_s(), text);
+	log_raft("[N1 %.3fs] >> RAFT %s", since_start_s(), text);
+}
+
+static const char *role_name(enum raft_role role)
+{
+	return role == RAFT_LEADER ? "LEADER" : role == RAFT_CANDIDATE ? "CANDIDATE" : "FOLLOWER";
+}
+
+/* One raft.log line whenever the term, the leader or this node's role changes. */
+static void log_state_change(uint32_t term, int leader, enum raft_role role)
+{
+	static uint32_t last_term = UINT32_MAX;
+	static int last_leader = -2;
+	static enum raft_role last_role;
+
+	if (term == last_term && leader == last_leader && role == last_role) {
+		return;
+	}
+	last_term = term;
+	last_leader = leader;
+	last_role = role;
+	if (leader < 0) {
+		log_raft("[N1 %.3fs] >> RAFT term %u: leader unknown, N1 %s", since_start_s(), term,
+			 role_name(role));
+	} else {
+		log_raft("[N1 %.3fs] >> RAFT term %u: leader N%d, N1 %s", since_start_s(), term,
+			 leader + 1, role_name(role));
+	}
 }
 
 static void seen_load(void)
@@ -139,7 +173,7 @@ static void on_apply(void *ctx, uint32_t index, const struct raft_log_entry *e, 
 	(void)net;
 	if (!e) {
 		/* Entries before this were compacted: the file can't be matched. */
-		log_line("[N1 %.3fs] >> SNAPSHOT through #%u (replayed)", since_start_s(), index);
+		log_raft("[N1 %.3fs] >> SNAPSHOT through #%u (replayed)", since_start_s(), index);
 		seen_truncate(0);
 		seen.diverged = true;
 		return;
@@ -156,12 +190,12 @@ static void on_apply(void *ctx, uint32_t index, const struct raft_log_entry *e, 
 		seen_truncate(index - 1);
 	}
 	if (seen.skipped) {
-		log_line("[N1 %.3fs] >> (#1-#%u already shown before this restart)",
+		log_raft("[N1 %.3fs] >> (#1-#%u already shown before this restart)",
 		       since_start_s(), seen.skipped);
 		seen.skipped = 0;
 	}
 	raft_entry_text(text, sizeof(text), index, e);
-	log_line("[N1 %.3fs] >> %s%s", since_start_s(), text, replayed ? " (replayed)" : "");
+	log_raft("[N1 %.3fs] >> %s%s", since_start_s(), text, replayed ? " (replayed)" : "");
 	if (index > seen.n) {
 		seen_append(e);
 	}
@@ -244,7 +278,11 @@ static void *raft_worker(void *arg)
 		atomic_store_explicit(&leader_snapshot, (unsigned)((agent.leader + 1) |
 			(agent.role == RAFT_LEADER ? 0x100 : 0)), memory_order_relaxed);
 		bool leads = agent.role == RAFT_LEADER;
+		uint32_t term = agent.term;
+		int leader = agent.leader;
+		enum raft_role role = agent.role;
 		pthread_mutex_unlock(&lock);
+		log_state_change(term, leader, role);
 		pi_tp_set(TP_LEADER, leads);
 		pi_tp_set(TP_SYNC, gtime_is_synced());
 	}
@@ -262,6 +300,17 @@ int raft_node_init(pi_raft_emit_fn emit)
 		seen_path = getenv("COCKPIT_SEEN_FILE"); /* tests: never the live file */
 	}
 	seen_load();
+	const char *raft_log = getenv("COCKPIT_RAFT_LOG") ? getenv("COCKPIT_RAFT_LOG")
+							   : RAFT_LOG_DEFAULT;
+	if (log_raft_open(raft_log) == 0) {
+		time_t now = time(NULL);
+		char started[32];
+
+		strftime(started, sizeof(started), "%Y-%m-%d %H:%M:%S", localtime(&now));
+		log_raft("=== cockpit started %s: Raft N1, %u entries already in %s ===", started,
+			 seen.n, seen_path);
+		printf("Raft history: %s\n", raft_log);
+	}
 	raft_agent_init(&agent, NODE_N1, send_body, NULL, monotonic_ms(),
 			(uint32_t)seed_time.tv_nsec ^ (uint32_t)seed_time.tv_sec);
 	agent.debug = debug_line;

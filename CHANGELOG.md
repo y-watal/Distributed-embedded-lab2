@@ -8,6 +8,16 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Raft history file on the Pi (N1)
+- **Added:** `raft.log` (in the cockpit's folder; `COCKPIT_RAFT_LOG` overrides), a
+  readable history kept across runs: a header per run, every Raft line the cockpit
+  prints, and each term / leader / role change (new, also on the console), each with the
+  date and time. Written by the log thread (`log_raft()` in `log.c`), never by the Raft
+  or CAN threads. `test_cockpit.py` points it at its temp folder.
+- **Tests:** `log.c` on the Mac with three threads logging at once: every line in the
+  file, in order per thread, console-only lines kept out. The cockpit (Linux-only) is
+  not yet built or run on the Pi.
+
 ### Encoder pull-ups on the PCB (N3)
 - **Seen:** both encoders read 0 while the wheels turned, so the speed PID drove full
   duty for almost any throttle, and the right motor tripped the 1 A overcurrent.

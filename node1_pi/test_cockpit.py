@@ -61,7 +61,8 @@ class Sim:
         self.pins_driven = 0      # every GPIO seen written high or low
         env = dict(os.environ, COCKPIT_TEST_GPIO=gpio_path, COCKPIT_TEST_FD_A=str(child["A"].fileno()),
                    COCKPIT_TEST_FD_B=str(child["B"].fileno()),
-                   COCKPIT_SEEN_FILE=os.path.join(self.seen_dir, "raft_seen.log"))
+                   COCKPIT_SEEN_FILE=os.path.join(self.seen_dir, "raft_seen.log"),
+                   COCKPIT_RAFT_LOG=os.path.join(self.seen_dir, "raft.log"))
         self.proc = subprocess.Popen(
             [binary, "--port", str(UDP_PORT), "--bind", "127.0.0.1",
              "--force-host", "127.0.0.1", "--force-port", str(FORCE_PORT)],

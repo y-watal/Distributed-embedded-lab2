@@ -39,6 +39,9 @@
 		       <&pwm4 3 PWM_USEC(100) PWM_POLARITY_NORMAL>;	/* ENB, PB8: TP506 */
 		pwm-names = "motor_left", "motor_right";
 
+		/* With the Lab 2 H-bridge inputs both motors ran backward on the PCB. */
+		motors-reversed;
+
 		/*
 		 * Encoders (src/encoder.c). The PCB has A on CH2 and B on CH1, the
 		 * other way round from Lab 2, so the left counter runs down going
@@ -73,6 +76,16 @@
 &i2c3 { status = "disabled"; };		/* PA8/PC9: PA8 is the right encoder */
 &spi2 { status = "disabled"; };		/* PB12-PB15: CAN test points */
 &pwm2 { status = "disabled"; };		/* PWM LED on PA5 = SPI1 SCK */
+
+/*
+ * ---- Encoder pull-ups ----
+ * The PCB has none, and with the pins left floating both encoders read 0 while the
+ * wheels turned (the speed PID then drove full duty). The STM32's internal ~40k.
+ */
+&tim2_ch1_pa0 { bias-pull-up; };
+&tim2_ch2_pa1 { bias-pull-up; };
+&tim1_ch1_pa8 { bias-pull-up; };
+&tim1_ch2_pa9 { bias-pull-up; };
 
 /* ---- Left encoder: TIM2, B on CH1 / PA0, A on CH2 / PA1 ---- */
 &timers2 {

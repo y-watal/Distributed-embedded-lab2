@@ -81,7 +81,8 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
 
 - `steer`: `following` while NORMAL with fresh CTRL, else `centered` (90 deg).
 - `servo`: mean current over the last 20 ms, and the largest single sample since the
-  last line. Sampled at 10 kHz. At boot, `Zero counts: servo=` should be close to 0
+  last line. Calibrated against the bench supply (`current-uv-per-amp` in `app.overlay`).
+  At 1 A for 100 ms the servo switches off for 2 s (`OFF (overcurrent)`, fault 0x08). Sampled at 10 kHz. At boot, `Zero counts: servo=` should be close to 0
   on the PCB, and readings top out near 4.1 A.
 - The `ctrl` line counts CTRL frames accepted / rejected (bad CRC or reserved byte
   = malformed, steering or button bits out of range = range) and shows the last one.

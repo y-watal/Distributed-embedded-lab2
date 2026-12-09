@@ -137,7 +137,7 @@ Ported from `lab2_backup/`. Pins: `docs/lab3_pin_map.md`.
 | `drivers/motor.c` | `motor.c` | N3 | Pins from the devicetree; PA7 debug toggle is now PWM_SET |
 | `drivers/encoder.c` | `encoder.c` | N3 | Timers and direction from the devicetree |
 | `tasks/motor_control.c` | `drive.c`, `speed_pid.h` | N3 | Split into DRIVE (on CTRL) and PID (10 ms instead of 20 ms); throttle/brake in CTRL counts: deadband 2, brake at >= 4; brake wins over throttle |
-| `drivers/current_sensor.c`, `tasks/current_sensing.c` | `current_sensor.c` | both | Sensors per node in `node_config.h`, ADC channels and scale in the devicetree; samples continuously instead of one burst every 20 ms; reading only (no fault action yet) |
+| `drivers/current_sensor.c`, `tasks/current_sensing.c` | `current_sensor.c` | both | Sensors per node in `node_config.h`, ADC channels and scale in the devicetree; samples continuously instead of one burst every 20 ms; 1 A overcurrent trips (servo on N2, each motor on N3) raise MOTOR_OVERLOAD |
 | `tasks/safety.c`, `tasks/blinkers.c`, `drivers/led.c` | - | - | Replaced by the Lab 3 error state machine and the Pi as blinker master (stage 4 / BLINK) |
 
 Lab 2's command freshness limit carries over as `CTRL_TIMEOUT_MS` = 90 ms.
@@ -221,5 +221,5 @@ current sensors, and the cockpit program (N1). Not run on hardware yet.
 
 Left for the report: WCET and latency measurements with the test points,
 the response-time tables, and the fault-injection matrix with measured
-recovery times. Current readings are reported but not acted on (no
-MOTOR_OVERLOAD fault).
+recovery times. Current readings trip MOTOR_OVERLOAD at 1 A (servo, and
+each motor while driven); not yet tested on the car.

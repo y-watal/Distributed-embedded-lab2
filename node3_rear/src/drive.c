@@ -33,12 +33,16 @@
 #include "ctrl.h"
 #include "current_sensor.h"
 #include "encoder.h"
+#include "evlog.h"
 #include "hb.h"
 #include "lab3_config.h"
 #include "motor.h"
+#include "node_config.h"
+#include "overload.h"
 #include "speed_pid.h"
 #include "watchdog.h"
 #include "wcet.h"
+#include "zone.h"
 
 /* 1 = Lab 2's closed-loop speed PID (needs the motors and encoders). */
 #define DRIVE_PID_ENABLED 1
@@ -63,6 +67,43 @@ static uint32_t pid_epoch;                /* drive_lock: bumped when PID must re
 /* Telemetry for the report thread. */
 static atomic_t t_mode = ATOMIC_INIT(DRIVE_OFF);
 static atomic_t t_target, t_speed_l, t_speed_r, t_duty_l, t_duty_r, t_encoder_err;
+static atomic_t tripped_mask, trips; /* motor overcurrent: bit 0 left, bit 1 right */
+
+/*
+ * CURRENT thread, once per 20 ms window and motor. Counts only while the motor is
+ * driven: braking from speed sends current back through the sensor, and a hard stop
+ * shouldn't read as an overload. The magnitude, so a sign mix-up can't hide one.
+ */
+static void on_current(int i, int32_t ma)
+{
+	static struct overload o[2] = {
+		{.limit_ma = MOTOR_LIMIT_MA, .trip_ms = MOTOR_TRIP_MS, .retry_ms = MOTOR_RETRY_MS},
+		{.limit_ma = MOTOR_LIMIT_MA, .trip_ms = MOTOR_TRIP_MS, .retry_ms = MOTOR_RETRY_MS},
+	};
+
+	if (i < 0 || i > 1) {
+		return;
+	}
+	int32_t driven = atomic_get(&t_mode) == DRIVE_RUN ? (ma < 0 ? -ma : ma) : 0;
+	bool was = o[i].tripped;
+	bool now = overload_step(&o[i], driven, k_uptime_get_32());
+
+	if (now == was) {
+		return;
+	}
+	atomic_val_t mask = now ? atomic_or(&tripped_mask, BIT(i)) | BIT(i)
+				: atomic_and(&tripped_mask, ~BIT(i)) & ~BIT(i);
+
+	if (now) {
+		atomic_inc(&trips);
+		evlog("motor %c OVERCURRENT: %d mA for %d ms, braking for %d ms", i ? 'R' : 'L',
+		      (int)ma, MOTOR_TRIP_MS, MOTOR_RETRY_MS);
+	} else {
+		evlog("motor %c overcurrent cleared, may drive again", i ? 'R' : 'L');
+	}
+	/* The zone fault takes the car out of NORMAL, and DRIVE brakes (OFF). */
+	zone_set_overload(mask != 0, (mask & BIT(0)) ? 1 : 2);
+}
 
 K_THREAD_STACK_DEFINE(drive_stack, DRIVE_STACK_SIZE);
 static struct k_thread drive_data;
@@ -252,6 +293,7 @@ void app_on_frame(const struct can_frame *frame, int bus)
 int app_init(void)
 {
 	/* Lab 2 order: motors braked first, then calibrate with no load current. */
+	current_sensor_set_callback(on_current);
 	int ret = motor_init();
 
 	if (ret < 0) {
@@ -285,6 +327,13 @@ void app_report(void)
 
 	printk("  drive: %s target %ld mm/s", mode_names[atomic_get(&t_mode)],
 	       (long)atomic_get(&t_target));
+	if (atomic_get(&tripped_mask)) {
+		printk(" | OVERCURRENT %s%s", (atomic_get(&tripped_mask) & BIT(0)) ? "L" : "",
+		       (atomic_get(&tripped_mask) & BIT(1)) ? "R" : "");
+	}
+	if (atomic_get(&trips)) {
+		printk(" | overcurrent trips %d", (int)atomic_get(&trips));
+	}
 	if (DRIVE_PID_ENABLED) {
 		printk(" | speed L %ld R %ld mm/s", (long)atomic_get(&t_speed_l),
 		       (long)atomic_get(&t_speed_r));

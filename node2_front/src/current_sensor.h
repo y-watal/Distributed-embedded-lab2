@@ -29,6 +29,10 @@ const char *current_sensor_name(int i);
 /* Mean current of channel i over the last window, in mA; false if there is none. */
 bool current_sensor_get_ma(int i, int32_t *ma);
 
+/* Called by the CURRENT thread with each new mean (mA), once per window and sensor. */
+typedef void (*current_sensor_cb)(int i, int32_t ma);
+void current_sensor_set_callback(current_sensor_cb cb);
+
 /* Largest single sample (either direction) since the last call, in mA. */
 int32_t current_sensor_take_peak_ma(int i);
 

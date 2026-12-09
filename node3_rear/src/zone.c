@@ -16,6 +16,8 @@
 static struct k_spinlock lock; /* everything below */
 
 static bool test_fault, exit_pending;
+static bool overload;
+static uint8_t overload_detail;
 static uint32_t first_exit_ms;
 static uint8_t ctrl_fault;
 static uint32_t ctrl_fault_ms;
@@ -92,14 +94,16 @@ void zone_update(void)
 	}
 
 	uint8_t lf = test_fault ? FAULT_TEST_BUTTON
-				: (ctrl_fault ? ctrl_fault
-					      : ((booted && !fresh) ? FAULT_CTRL_TIMEOUT : FAULT_NONE));
+		     : overload ? FAULT_MOTOR_OVERLOAD
+		     : ctrl_fault ? ctrl_fault
+		     : (booted && !fresh) ? FAULT_CTRL_TIMEOUT
+					  : FAULT_NONE;
 
 	if (lf != local_fault) {
 		if (lf != FAULT_NONE && booted) {
 			queue_fault_locked(lf, (lf == FAULT_CTRL_RANGE || lf == FAULT_CTRL_MALFORMED)
 						       ? (uint8_t)(ID_CTRL & 0xFF)
-						       : 0,
+						       : lf == FAULT_MOTOR_OVERLOAD ? overload_detail : 0,
 					  lf == FAULT_TEST_BUTTON && test_press_cyc ? test_press_cyc
 										   : jit_now());
 		}
@@ -263,6 +267,18 @@ void zone_test_button(uint32_t press_cyc)
 		raft_node_report_event((struct raft_event){RAFT_EVENT_APPLICATION, NODE_SELF,
 			RAFT_BUS_NONE, engaged ? RAFT_APP_TEST_FAULT_ON : RAFT_APP_TEST_FAULT_OFF});
 	}
+}
+
+void zone_set_overload(bool on, uint8_t detail)
+{
+	k_spinlock_key_t key = k_spin_lock(&lock);
+
+	overload = on;
+	overload_detail = detail;
+	k_spin_unlock(&lock, key);
+
+	zone_update(); /* leave NORMAL and send the FAULT now */
+	ctrl_kick();   /* and let the actuator task see it */
 }
 
 void zone_note_fault(enum fault_code code)

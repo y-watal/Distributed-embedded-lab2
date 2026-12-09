@@ -44,6 +44,14 @@ int servo_set_angle(int angle_deg)
 	return ret;
 }
 
+int servo_off(void)
+{
+	if (!pwm_is_ready_dt(&servo_pwm)) {
+		return -ENODEV;
+	}
+	return pwm_set_pulse_dt(&servo_pwm, 0);
+}
+
 int servo_init(void)
 {
 	return set_angle(SERVO_CENTER_DEG);

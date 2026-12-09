@@ -50,6 +50,7 @@ static int32_t zero_scaled[NUM_CHANNELS];
 static atomic_t latest_ma[NUM_CHANNELS];
 static atomic_t peak_ma[NUM_CHANNELS];
 static atomic_t have_reading;
+static current_sensor_cb window_cb;
 
 K_THREAD_STACK_DEFINE(current_stack, CURRENT_STACK_SIZE);
 static struct k_thread current_data;
@@ -104,9 +105,13 @@ static void current_thread(void *p1, void *p2, void *p3)
 			int32_t hi = current_to_ma(w.max * RAW_SCALE, zero_scaled[i], UV_PER_AMP);
 			int32_t peak = MAX(abs(lo), abs(hi));
 
-			atomic_set(&latest_ma[i],
-				   channels[i].polarity *
-					   current_to_ma(w.mean_scaled, zero_scaled[i], UV_PER_AMP));
+			int32_t mean = channels[i].polarity *
+				       current_to_ma(w.mean_scaled, zero_scaled[i], UV_PER_AMP);
+
+			atomic_set(&latest_ma[i], mean);
+			if (window_cb) {
+				window_cb((int)i, mean);
+			}
 			if (peak > atomic_get(&peak_ma[i])) {
 				atomic_set(&peak_ma[i], peak);
 			}
@@ -162,6 +167,11 @@ int current_sensor_init(void)
 			current_thread, NULL, NULL, NULL, PRIO_CURRENT, 0, K_NO_WAIT);
 	k_thread_name_set(&current_data, "current");
 	return 0;
+}
+
+void current_sensor_set_callback(current_sensor_cb cb)
+{
+	window_cb = cb;
 }
 
 int current_sensor_count(void)

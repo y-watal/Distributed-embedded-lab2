@@ -10,9 +10,9 @@ Keeps sending the same state every 50 ms until Ctrl-C.
 | Usage | What it does |
 |---|---|
 | `python3 mac/send_steer.py 0` | Centers the steering (90°) |
-| `python3 mac/send_steer.py -10000` | Full left lock (0°) |
-| `python3 mac/send_steer.py 5000 --hold-ms 2000` | Half right (135°) for 2 s, then stops, so the car hits `LINK_TIMEOUT` |
-| `python3 mac/send_steer.py --norm 0.5` | Treats the value as −1…1 (0.5 → 16383), which saturates to full right lock (180°) |
+| `python3 mac/send_steer.py -32767` | Full left lock: held at the cap, 39° (anything past -18500) |
+| `python3 mac/send_steer.py 16383 --hold-ms 2000` | Half right (135°) for 2 s, then stops, so the car hits `LINK_TIMEOUT` |
+| `python3 mac/send_steer.py --norm 0.5` | Treats the value as −1…1 (0.5 → 16383): half right (135°) |
 | `python3 mac/send_steer.py 40000` | Sends an out-of-range value: `BAD_RANGE` fault, motors brake, hazards on |
 
 Extra options: `--throttle N`, `--brake N`, `--button N` (repeatable), `--counter N`.

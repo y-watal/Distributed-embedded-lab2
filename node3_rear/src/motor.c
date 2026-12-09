@@ -22,6 +22,9 @@
 
 #define ZU DT_PATH(zephyr_user)
 
+/* Overlay: the motors are wired the other way round from Lab 2 (the PCB). */
+#define REVERSED DT_NODE_HAS_PROP(ZU, motors_reversed)
+
 enum motor_pin { IN1, IN2, IN3, IN4 };
 
 enum motor_mode {
@@ -134,8 +137,8 @@ static int drive_locked(uint16_t left_duty, uint16_t right_duty)
 
 	if (current_mode != MOTOR_MODE_DRIVE) {
 		ret = set_enable_pulses(0, 0);
-		/* Both motors forward in the vehicle frame (Lab 2 wiring). */
-		ret = ret ? ret : set_inputs(0, 1, 1, 0);
+		/* Both motors forward in the vehicle frame. */
+		ret = ret ? ret : (REVERSED ? set_inputs(1, 0, 0, 1) : set_inputs(0, 1, 1, 0));
 		if (ret < 0) {
 			return ret;
 		}

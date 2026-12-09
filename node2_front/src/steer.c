@@ -21,16 +21,27 @@
 #include "current_sensor.h"
 #include "hb.h"
 #include "lab3_config.h"
+#include "evlog.h"
+#include "node_config.h"
+#include "overload.h"
 #include "servo.h"
 #include "watchdog.h"
+#include "zone.h"
 #include "jitter.h"
 #include "wcet.h"
 
 #define STEER_STACK_SIZE 1024
 #define FORCE_STACK_SIZE 768
 
-/* Lab 2: wheel input saturates at +-10000 raw (full lock). */
-#define STEERING_MAX_INPUT 10000
+/* The wheel's whole travel is the servo's: full left -32767, full right 32766. */
+#define STEERING_FULL_LEFT  CTRL_STEER_MIN
+#define STEERING_FULL_RIGHT CTRL_STEER_MAX
+
+/*
+ * Mechanical limit: the servo goes no further than the wheel at +-18500 would put
+ * it (39 to 141 degrees, 933 to 2066 us). Turning the wheel past that holds it there.
+ */
+#define STEERING_CAP 18500
 
 K_THREAD_STACK_DEFINE(steer_stack, STEER_STACK_SIZE);
 K_THREAD_STACK_DEFINE(force_stack, FORCE_STACK_SIZE);
@@ -51,16 +62,44 @@ K_TIMER_DEFINE(force_timer, force_timer_fn, NULL);
 
 static atomic_t angle_now = ATOMIC_INIT(SERVO_CENTER_DEG);
 static atomic_t following; /* 1 while the servo follows the wheel */
+static atomic_t servo_tripped;
+static atomic_t trips;
+
+/* CURRENT thread, once per 20 ms window: the servo overcurrent check. */
+static void on_current(int i, int32_t ma)
+{
+	static struct overload o = {
+		.limit_ma = SERVO_LIMIT_MA, .trip_ms = SERVO_TRIP_MS, .retry_ms = SERVO_RETRY_MS};
+	bool was = o.tripped;
+	bool now = overload_step(&o, ma, k_uptime_get_32());
+
+	ARG_UNUSED(i);
+	if (now == was) {
+		return;
+	}
+	atomic_set(&servo_tripped, now);
+	if (now) {
+		atomic_inc(&trips);
+		evlog("servo OVERCURRENT: %d mA for %d ms, servo off for %d ms", (int)ma,
+		      SERVO_TRIP_MS, SERVO_RETRY_MS);
+	} else {
+		evlog("servo overcurrent cleared, trying again");
+	}
+	zone_set_overload(now, 0);
+}
 
 static int wheel_to_servo_angle(int32_t steering)
 {
-	steering = CLAMP(steering, -STEERING_MAX_INPUT, STEERING_MAX_INPUT);
+	steering = CLAMP(steering, -STEERING_CAP, STEERING_CAP);
+	/* Rounded to the nearest degree, so the center step is as wide as the others. */
 	if (steering < 0) {
-		return SERVO_CENTER_DEG +
-		       (int)(steering * (SERVO_CENTER_DEG - SERVO_LEFT_DEG) / STEERING_MAX_INPUT);
+		return SERVO_CENTER_DEG -
+		       (int)((-steering * (SERVO_CENTER_DEG - SERVO_LEFT_DEG) - STEERING_FULL_LEFT / 2) /
+			     -STEERING_FULL_LEFT);
 	}
 	return SERVO_CENTER_DEG +
-	       (int)(steering * (SERVO_RIGHT_DEG - SERVO_CENTER_DEG) / STEERING_MAX_INPUT);
+	       (int)((steering * (SERVO_RIGHT_DEG - SERVO_CENTER_DEG) + STEERING_FULL_RIGHT / 2) /
+		     STEERING_FULL_RIGHT);
 }
 
 static void steer_thread(void *p1, void *p2, void *p3)
@@ -87,6 +126,15 @@ static void steer_thread(void *p1, void *p2, void *p3)
 		bool ok = hb_zone_state() == ZONE_NORMAL && ctrl_get(&cmd, &age) &&
 			  age < CTRL_TIMEOUT_MS;
 
+		if (atomic_get(&servo_tripped)) {
+			if (last_angle != -1) {
+				servo_off(); /* stays off until the overcurrent clears */
+				last_angle = -1;
+				atomic_set(&following, 0);
+			}
+			watchdog_checkin(WDT_ACTUATOR);
+			continue;
+		}
 		if (ok) {
 			angle = wheel_to_servo_angle(cmd.steer);
 		}
@@ -140,6 +188,7 @@ int app_init(void)
 		printk("current sensor init failed (%d)\n", ret);
 	}
 
+	current_sensor_set_callback(on_current);
 	ret = servo_init();
 	if (ret < 0) {
 		printk("servo init failed (%d)\n", ret);
@@ -160,8 +209,13 @@ void app_report(void)
 {
 	int32_t ma;
 
-	printk("  steer: %s angle %d deg", atomic_get(&following) ? "following" : "centered",
+	printk("  steer: %s angle %d deg",
+	       atomic_get(&servo_tripped) ? "OFF (overcurrent)" :
+	       atomic_get(&following) ? "following" : "centered",
 	       (int)atomic_get(&angle_now));
+	if (atomic_get(&trips)) {
+		printk(" | overcurrent trips %d", (int)atomic_get(&trips));
+	}
 	for (int i = 0; i < current_sensor_count(); i++) {
 		if (current_sensor_get_ma(i, &ma)) {
 			printk(" | %s %d mA (peak %d)", current_sensor_name(i), (int)ma,

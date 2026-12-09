@@ -14,6 +14,16 @@
 /* 10 kHz, as the PCB schematic asks: the servo filter passes up to 1.6 kHz. */
 #define CURRENT_SAMPLE_US 100
 
+/*
+ * Servo overcurrent (steer.c, overload.h): the 20 ms mean at or above SERVO_LIMIT_MA
+ * for SERVO_TRIP_MS turns the servo off and raises FAULT_MOTOR_OVERLOAD; after
+ * SERVO_RETRY_MS it may try again. The trip time lets the start of every steering
+ * move through.
+ */
+#define SERVO_LIMIT_MA 1000
+#define SERVO_TRIP_MS  100
+#define SERVO_RETRY_MS 2000
+
 /* BLINK_F: this zone's blinker lamps (test points / LEDs) */
 #define BLINK_LAMP_LEFT  TP_FL
 #define BLINK_LAMP_RIGHT TP_FR

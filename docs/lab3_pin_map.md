@@ -114,6 +114,7 @@ From the PCB's 40-pin Pi header, J301. `make` and the Python tools use this map;
   motor enables, and N2's old CAN_TX_B is the servo signal.
 - The STM32s run from 16 MHz crystals, not the Nucleo's 8 MHz ST-LINK clock.
 - The buttons have no pull-up on the PCB, so the overlays turn on the internal one.
+- The encoders have no pull-ups on the PCB either: the rear overlay turns on the internal ones on PA0, PA1, PA8 and PA9.
 - The encoders' A and B are swapped at the timers compared with Lab 2;
   `left-encoder-counts-down` in the overlay makes up for it.
 - The servo current sensor is an INA180A1 across 40 mOhm (0.8 V/A), not an ACS712.
@@ -133,7 +134,7 @@ From the PCB's 40-pin Pi header, J301. `make` and the Python tools use this map;
 | SRV | N2. Toggles every time the servo duty is set: once per CTRL STEER acts on (same angle or not) and when it re-centers. On the Nucleo the servo PWM itself is on D5 / PB4 (50 Hz, 0.5-2.5 ms) |
 | PWM_OUT | The left motor's enable PWM itself (10 kHz) |
 | PWM_SET | Toggles every time the motor is set: a duty (throttle; 0 = coast) or the brake, whether or not the output changed. While driving, the PID sets it every 10 ms; braking and coasting set it once per CTRL, and dropping to OFF sets it once |
-| DIR_A | H-bridge IN1: low for forward drive and for brake (Lab 2 wiring) |
+| DIR_A | H-bridge IN1: low for brake. For forward drive, low with the Lab 2 wiring, high on the PCB (`motors-reversed`) |
 | FL, FR, RL, RR | The blinker LED outputs |
 | PPS | Rising edge at every whole second of `global_gettime()`, high for 100 ms. Scope all three: the spread is the sync error |
 | SYNC | On while the node leads, or has used a leader `REF` in the last 1 s |

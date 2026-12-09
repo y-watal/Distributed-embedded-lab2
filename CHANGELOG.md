@@ -8,6 +8,49 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Encoder pull-ups on the PCB (N3)
+- **Seen:** both encoders read 0 while the wheels turned, so the speed PID drove full
+  duty for almost any throttle, and the right motor tripped the 1 A overcurrent.
+- **Changed:** `bias-pull-up` on PA0, PA1, PA8, PA9 (both encoders' A and B) in
+  `node3_rear/app.overlay`; the PCB has no pull-ups. Checked on the chip after flashing:
+  all four pins pulled up and reading high at rest. Not yet checked with the wheels turning.
+
+### 1 A overcurrent protection per motor (N3)
+- **Added:** if either motor's 20 ms mean current stays at or above 1 A for 100 ms while
+  it is driven, the rear raises FAULT_MOTOR_OVERLOAD (detail 1 = left, 2 = right); the
+  zone fault makes DRIVE brake both. After 2 s it may drive again. `MOTOR_LIMIT_MA`,
+  `MOTOR_TRIP_MS`, `MOTOR_RETRY_MS` in `node_config.h`; the trip logic, shared with the
+  servo, moved to `shared/overload.h`.
+- **Why only while driven:** braking from speed sends current back through the sensors,
+  and a hard stop shouldn't read as an overload. The magnitude is used, so a wrong sensor
+  sign can't hide one.
+- **Tests:** `tests/overload_test.c` (trip logic). Not yet run on the board.
+
+### Rear motors reversed on the PCB (N3)
+- **Seen:** on the PCB both motors ran backward on throttle.
+- **Changed:** `motors-reversed` in `node3_rear/app.overlay` swaps the H-bridge inputs for
+  forward drive (IN1-IN4 = 1,0,0,1 instead of 0,1,1,0), and the motor current signs
+  with them, so forward still reads positive. Brake is unchanged. The Nucleo build is as
+  it was.
+
+### Servo current calibrated, 1 A overcurrent protection (N2)
+- **Calibrated:** the front's servo current read about 15x low. Against the bench supply
+  (12 V): holding full right drew 0.25 A more and read 23 mA, full left 0.31 A and 27 mA.
+  With the 8 V regulator ~90 % efficient that is ~340 / ~420 mA at the servo, so
+  `current-uv-per-amp` is now 52800 (was 800000, the INA180A1 x 40 mOhm design value).
+- **Added:** if the 20 ms mean servo current stays at or above 1 A for 100 ms, the servo
+  is switched off (no pulses) and the front raises FAULT_MOTOR_OVERLOAD (0x08), so the
+  car goes to SYS_ERROR and brakes. After 2 s it tries again. `SERVO_LIMIT_MA`,
+  `SERVO_TRIP_MS`, `SERVO_RETRY_MS` in `node_config.h`; logic in `overload.h`.
+- **Tests:** `tests/overload_test.c`. Not yet run on the board.
+
+### Servo uses the wheel's full range (N2)
+- **Changed:** full left lock at steer -32767, full right at 32766 (was +-10000, so the
+  servo hit full lock with less than a third of the wheel's travel). `steer.c`,
+  `design_values_table.html` (STEER_SAT, Steering Map), `docs/test_vectors.md`.
+- **Capped:** the servo stops where steer +-18500 would put it (39-141 degrees, 933-2066 us);
+  turning further holds it there. `STEERING_CAP` in `steer.c`.
+
 ### Cockpit prints without blocking its heartbeat (N1)
 - **Changed:** event lines from the timer, CAN receive and Raft threads go through a queue
   (`node1_pi/log.c`) written out by a thread of their own. The once-a-second summary holds

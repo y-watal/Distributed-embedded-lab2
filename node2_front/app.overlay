@@ -31,9 +31,17 @@
 		pwms = <&pwm3 3 PWM_MSEC(20) PWM_POLARITY_NORMAL>;
 		pwm-names = "servo";
 
-		/* Servo current (src/current_sensor.c): INA180A1 (x20) across 40 mOhm */
+		/*
+		 * Servo current (src/current_sensor.c): INA180A1 (x20) across 40 mOhm should
+		 * give 800000 uV/A, but on the board it reads about 15x low. Calibrated
+		 * against the 12 V supply: holding full right drew 0.25 A more and read
+		 * 23 mA, full left 0.31 A and 27 mA. With the 8 V regulator ~90 % efficient,
+		 * the servo drew ~340 / ~420 mA, so 52800 uV/A. (85-93 % efficient gives
+		 * 55900-51100.) Worth checking R52 and U18's markings: a 2.7 mOhm shunt or
+		 * a x1.3 amplifier would explain it.
+		 */
 		io-channels = <&adc1 0>;		/* PA0 */
-		current-uv-per-amp = <800000>;
+		current-uv-per-amp = <52800>;
 	};
 };
 

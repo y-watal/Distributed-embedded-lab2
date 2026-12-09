@@ -41,6 +41,9 @@ void zone_test_button(uint32_t press_cyc); /* jit_now() at the button interrupt 
 /* Reported in heartbeat byte 3 until a newer fault (e.g. WATCHDOG_RESET at boot). */
 void zone_note_fault(enum fault_code code);
 
+/* An actuator drawing too much current (FAULT_MOTOR_OVERLOAD); detail = which one. */
+void zone_set_overload(bool on, uint8_t detail);
+
 enum zone_state zone_state(void);
 uint8_t zone_local_fault(void); /* 0 = none */
 uint8_t zone_last_fault(void);  /* most recent local fault, for HB byte 3 */

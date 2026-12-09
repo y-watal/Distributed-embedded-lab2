@@ -88,7 +88,8 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
   (brake >= 4), COAST (throttle <= 2) or PID. Motors only run once both other
   zones are heard and the Pi is sending CTRL.
 - `I L` / `I R`: mean motor current over the last 20 ms, positive when driving
-  forward, and the largest single sample since the last line. Sampled at 1 kHz. At
+  forward, and the largest single sample since the last line. At 1 A for 100 ms while
+  driving, both motors brake for 2 s (`OVERCURRENT L` / `R`, fault 0x08). Sampled at 1 kHz. At
   boot, `Zero counts: L= R=` should both be near 1550; far off means a sensor or
   its 5 V supply is missing.
 - The `ctrl` line counts CTRL frames accepted / rejected (bad CRC or reserved byte

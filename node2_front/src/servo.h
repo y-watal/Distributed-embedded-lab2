@@ -10,4 +10,7 @@
 int servo_init(void); /* centers the servo */
 int servo_set_angle(int angle_deg);
 
+/* No more pulses: the servo stops driving and goes limp. servo_set_angle() restarts it. */
+int servo_off(void);
+
 #endif /* SERVO_H */

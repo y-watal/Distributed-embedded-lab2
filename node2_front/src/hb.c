@@ -3,6 +3,7 @@
 #include <zephyr/kernel.h>
 
 #include "canbus.h"
+#include "elapsed.h"
 #include "lab3_config.h"
 #include "node_config.h"
 #include "raft_node.h"
@@ -107,7 +108,8 @@ static bool heard_within(int bus, int node, uint32_t now, uint32_t timeout_ms)
 {
 	uint32_t t = canbus_last_hb_ms(bus, node);
 
-	return t != 0 && (uint32_t)(now - t) <= timeout_ms;
+	/* Dispatch (higher priority) can store a heartbeat newer than now. */
+	return t != 0 && elapsed_ms(now, t) <= timeout_ms;
 }
 
 static void hb_mon_thread(void *p1, void *p2, void *p3)
@@ -125,7 +127,8 @@ static void hb_mon_thread(void *p1, void *p2, void *p3)
 
 		uint32_t now = k_uptime_get_32();
 
-		/* Degraded: no other node heard on this bus for DEG_TIMEOUT_MS. */
+		/* Degraded: no other node heard on this bus for DEG_TIMEOUT_MS, or we
+		 * went bus-off on it and haven't got a frame out since. */
 		for (int bus = 0; bus < NUM_BUSES; bus++) {
 			bool heard_any = false;
 
@@ -135,7 +138,7 @@ static void hb_mon_thread(void *p1, void *p2, void *p3)
 					heard_any = true;
 				}
 			}
-			bool d = !heard_any || !canbus_bus_running(bus);
+			bool d = !heard_any || !canbus_bus_running(bus) || !canbus_tx_works(bus);
 
 			if (d != hb_bus_degraded(bus)) {
 				raft_node_report_event((struct raft_event){

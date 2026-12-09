@@ -4,6 +4,7 @@
 #include <zephyr/sys/atomic.h>
 
 #include "catalog.h"
+#include "elapsed.h"
 #include "blink_phase.h"
 #include "canbus.h" /* BUS_A, BUS_B */
 #include "evlog.h"
@@ -80,7 +81,7 @@ static void blink_thread(void *p1, void *p2, void *p3)
 		bool isolated = zone_state() == ZONE_ISOLATED ||
 				(hb_bus_degraded(BUS_A) && hb_bus_degraded(BUS_B));
 		bool failure = !isolated && !hb_peer_alive(NODE_N1);
-		bool hazard_here = isolated || failure || rx == 0 || now - rx > BLINK_STALE_MS;
+		bool hazard_here = isolated || failure || rx == 0 || elapsed_ms(now, rx) > BLINK_STALE_MS;
 		uint32_t half_ms;
 		bool left, right;
 
@@ -98,7 +99,7 @@ static void blink_thread(void *p1, void *p2, void *p3)
 					      500u / half_ms);
 				} else {
 					evlog("local hazard ON (%u Hz): no BLINK for %u ms",
-					      500u / half_ms, now - rx);
+					      500u / half_ms, elapsed_ms(now, rx));
 				}
 				atomic_set(&local_hazard, (atomic_val_t)half_ms);
 			}

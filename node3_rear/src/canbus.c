@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include <zephyr/drivers/spi.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 
@@ -20,6 +21,11 @@
 static const struct device *const can_devs[NUM_BUSES] = {
 	DEVICE_DT_GET(DT_ALIAS(can_a)),
 	DEVICE_DT_GET(DT_ALIAS(can_b)),
+};
+/* The same chips, for the one command the CAN driver doesn't offer: reset. */
+static const struct spi_dt_spec can_spi[NUM_BUSES] = {
+	SPI_DT_SPEC_GET(DT_ALIAS(can_a), SPI_WORD_SET(8)),
+	SPI_DT_SPEC_GET(DT_ALIAS(can_b), SPI_WORD_SET(8)),
 };
 static const uint32_t bitrate[NUM_BUSES] = {
 	DT_PROP(DT_ALIAS(can_a), bitrate),
@@ -60,6 +66,13 @@ static atomic_t bus_degraded[NUM_BUSES];
  */
 static atomic_t tx_inflight[NUM_BUSES];
 static atomic_t bus_busoff[NUM_BUSES];
+/*
+ * Set by a bus-off, cleared by the next frame that goes out. Until then the bus
+ * counts as degraded, even if we hear others on it: a node that can hear but not
+ * send (a dead transceiver output) would otherwise flicker between up and down,
+ * and every change is a Raft log entry.
+ */
+static atomic_t tx_unproven[NUM_BUSES];
 
 static canbus_handler_t relay_hook;
 static uint32_t cur_rx_t; /* dispatch thread: t_rx of the frame being handled */
@@ -152,6 +165,9 @@ static void tx_cb(const struct device *dev, int error, void *user_data)
 	if (atomic_dec(&tx_inflight[bus]) <= 0) {
 		atomic_set(&tx_inflight[bus], 0); /* never below zero after a flush */
 	}
+	if (error == 0) {
+		atomic_set(&tx_unproven[bus], 0);
+	}
 	atomic_inc(error == 0 ? &canbus_stats.bus[bus].tx_ok : &canbus_stats.bus[bus].tx_err);
 }
 
@@ -209,6 +225,7 @@ static void state_cb(const struct device *dev, enum can_state state, struct can_
 	ARG_UNUSED(err);
 	if (state == CAN_STATE_BUS_OFF) {
 		atomic_set(&bus_busoff[(int)(uintptr_t)user_data], 1);
+		atomic_set(&tx_unproven[(int)(uintptr_t)user_data], 1);
 	}
 }
 
@@ -454,14 +471,41 @@ void canbus_note_tx_full(int bus)
 	atomic_inc(&canbus_stats.bus[bus].tx_full);
 }
 
+/*
+ * Resets the MCP2515 and sets it up again; it is left stopped. flush_lock held.
+ *
+ * Needed after a bus-off: can_stop() puts the chip in configuration mode, and one
+ * that goes there while bus-off never leaves it again (seen on the PCB: CANSTAT
+ * 80, EFLG 20, for as long as it was left).
+ */
+static void reset_chip(int bus)
+{
+	uint8_t cmd = 0xC0; /* RESET */
+	const struct spi_buf buf = {.buf = &cmd, .len = 1};
+	const struct spi_buf_set set = {.buffers = &buf, .count = 1};
+
+	(void)spi_write_dt(&can_spi[bus], &set);
+	k_busy_wait(50); /* 128 clocks of 16 MHz = 8 us */
+	(void)can_stop(can_devs[bus]); /* returns the pending frames to their senders */
+	(void)can_set_bitrate(can_devs[bus], bitrate[bus]);
+}
+
 void canbus_flush(int bus)
 {
+	enum can_state state = CAN_STATE_STOPPED;
+
 	if (!bus_running[bus]) {
 		return;
 	}
 	/* can_stop() aborts pending transmissions; restart keeps the filters. */
 	k_mutex_lock(&flush_lock, K_FOREVER);
-	can_stop(can_devs[bus]);
+	(void)can_get_state(can_devs[bus], &state, NULL);
+	if (state == CAN_STATE_BUS_OFF || state == CAN_STATE_STOPPED) {
+		atomic_set(&tx_unproven[bus], 1);
+		reset_chip(bus);
+	} else {
+		can_stop(can_devs[bus]);
+	}
 	atomic_set(&tx_inflight[bus], 0); /* stop aborted everything pending */
 	can_start(can_devs[bus]);
 	k_mutex_unlock(&flush_lock);
@@ -470,6 +514,11 @@ void canbus_flush(int bus)
 bool canbus_bus_running(int bus)
 {
 	return bus_running[bus];
+}
+
+bool canbus_tx_works(int bus)
+{
+	return atomic_get(&tx_unproven[bus]) == 0;
 }
 
 void canbus_set_degraded(int bus, bool degraded)
@@ -541,8 +590,10 @@ static int setup_bus(int bus)
 
 	ret = can_start(dev);
 	if (ret < 0) {
-		printk("CAN %c: can_start failed (%d)\n", bus_name[bus], ret);
-		return ret;
+		/* Someone is jamming the bus: HB_TX keeps trying (canbus_flush). */
+		printk("CAN %c: can_start failed (%d), retrying\n", bus_name[bus], ret);
+		atomic_set(&tx_unproven[bus], 1);
+		return 0;
 	}
 	printk("CAN %c (%s): started\n", bus_name[bus], dev->name);
 	return 0;

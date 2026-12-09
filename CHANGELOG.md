@@ -8,6 +8,41 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Cockpit prints without blocking its heartbeat (N1)
+- **Changed:** event lines from the timer, CAN receive and Raft threads go through a queue
+  (`node1_pi/log.c`) written out by a thread of their own. The once-a-second summary holds
+  stdout while it prints, so lines don't interleave. A full queue drops lines and says so.
+- **Why:** `printf` blocks while the terminal can't keep up (SSH, a paused scroll), and the
+  timer thread sends HB_N1 and the Raft thread holds the Raft lock. Each late wheel packet
+  makes both threads print. 60 ms of silence from the leader starts an election, which
+  fits N1 losing leadership to N2 while cockpit kept running.
+- **Tested:** with cockpit's stdout pipe never read and ~300 KB of FAULT lines to print, the
+  old build sent 0 heartbeats in 3 s and the new one 150, gaps at most 27 ms.
+  `test_cockpit.py` passes.
+
+### Heartbeat ages can't wrap (N1, N2, N3)
+- **Changed:** `shared/elapsed.h`; HB_MON's DEG and zone-lost checks, the BLINK staleness
+  check, and the cockpit's DEG, zone-lost, UDP-timeout and FAULT-hold checks use it.
+- **Why:** each check reads the time, then reads a timestamp that a higher-priority receive
+  path may have written after that. `now - then` then wraps to a huge age, which reads as
+  "not heard" (a false DEG, lost zone or UDP timeout). On the Pi the window includes the
+  heartbeat send and the lock wait; on the STM32s it is microseconds.
+- **Measured:** a rear build counting both versions saw it 0 times in 23,000 checks
+  (2 minutes), so it doesn't explain the occasional DEG on the STM32s by itself.
+- **Tests:** `tests/elapsed_test.c`; `node1_pi/test_cockpit.py` still passes.
+
+### CAN chips recover from bus-off (N2, N3)
+- **Seen:** the rear's bus B transceiver can't send. Its MCP2515 went bus-off, the
+  firmware's stop/start left it stuck in configuration mode, and it stayed deaf until the
+  STM32 restarted. Before getting stuck it flickered: dozens of CANLINK UP/DOWN entries
+  for N3 bus B in the Raft log.
+- **Changed:** `canbus_flush()` resets and sets up a chip that is bus-off or stopped. After
+  a bus-off the bus stays degraded until a frame has gone out on it, so DEG now also means
+  "can't send here". A bus that is jammed at boot is retried instead of given up.
+- **Bus afterwards (rear):** on the broken bus B, frames received in every 1 s report, DEG B
+  steady, no new log entries in 37 s, bus A unaffected. With bus A's bit rate deliberately
+  scrambled, it was back after about 1.4 s without a restart.
+
 ### CAN chips set up again after power-on (N2, N3)
 - **Seen:** after a power cycle with the car firmware, DEG stays on everywhere and bus A
   is full of receive errors, while `tests/can_link` works on the same wiring.
@@ -15,7 +50,8 @@ bus showed afterwards. Wire formats and rules are in
   each MCP2515.
 - **Why:** Zephyr's driver writes the bit timing and interrupt enables 128 us after its
   reset command and never checks them. On the PCB the chips can still be in power-on
-  reset then, so the writes are lost. Not yet confirmed on the board.
+  reset then, so the writes are lost. With this change, bus A came up on all three
+  nodes after a power cycle; the lost writes themselves were not observed.
 
 ### N2 and N3 moved to the car PCB, speed PID back on
 - **Changed:** `app.overlay` in both nodes is now the PCB. The old wiring is

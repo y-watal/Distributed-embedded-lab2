@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 #include "raft_node.h"
 
+#include "log.h"
+
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -84,7 +86,7 @@ static void debug_line(void *ctx, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(text, sizeof(text), fmt, ap);
 	va_end(ap);
-	printf("[N1 %.3fs] >> RAFT %s\n", since_start_s(), text);
+	log_line("[N1 %.3fs] >> RAFT %s", since_start_s(), text);
 }
 
 static void seen_load(void)
@@ -137,7 +139,7 @@ static void on_apply(void *ctx, uint32_t index, const struct raft_log_entry *e, 
 	(void)net;
 	if (!e) {
 		/* Entries before this were compacted: the file can't be matched. */
-		printf("[N1 %.3fs] >> SNAPSHOT through #%u (replayed)\n", since_start_s(), index);
+		log_line("[N1 %.3fs] >> SNAPSHOT through #%u (replayed)", since_start_s(), index);
 		seen_truncate(0);
 		seen.diverged = true;
 		return;
@@ -154,12 +156,12 @@ static void on_apply(void *ctx, uint32_t index, const struct raft_log_entry *e, 
 		seen_truncate(index - 1);
 	}
 	if (seen.skipped) {
-		printf("[N1 %.3fs] >> (#1-#%u already shown before this restart)\n",
+		log_line("[N1 %.3fs] >> (#1-#%u already shown before this restart)",
 		       since_start_s(), seen.skipped);
 		seen.skipped = 0;
 	}
 	raft_entry_text(text, sizeof(text), index, e);
-	printf("[N1 %.3fs] >> %s%s\n", since_start_s(), text, replayed ? " (replayed)" : "");
+	log_line("[N1 %.3fs] >> %s%s", since_start_s(), text, replayed ? " (replayed)" : "");
 	if (index > seen.n) {
 		seen_append(e);
 	}

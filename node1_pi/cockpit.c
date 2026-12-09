@@ -9,6 +9,8 @@
  *             also polls the PCB's self-test button
  *   can_rx    both buses: heartbeats, FAULT_N2/N3, FORCE -> UDP to the proxy
  *   report    console summary once a second
+ *   log       writes event lines from the threads above (log.c), so a slow
+ *             terminal never holds up a heartbeat
  *   stdin     typed commands (fault injection, test button)
  *
  * Test points (testpoints.h): UDP_RX toggles when a wheel packet arrives,
@@ -48,8 +50,10 @@
 #include <unistd.h>
 
 #include "catalog_pi.h"
+#include "elapsed.h"
 #include "blink_phase.h"
 #include "gtime.h"
+#include "log.h"
 #include "raft_node.h"
 #include "raft_config.h"
 #include "raft_route.h"
@@ -755,14 +759,14 @@ static void *can_rx_thread(void *arg)
 					if (lf) {
 						peer_fault[sender] = true;
 						peer_fault_code[sender] = f.data[3];
-					} else if (now - peer_fault_ns[sender] > FAULT_CLEAR_HOLD_NS) {
+					} else if (elapsed_ns(now, peer_fault_ns[sender]) > FAULT_CLEAR_HOLD_NS) {
 						/* (an older HB can overtake a FAULT; hold the fault briefly) */
 						peer_fault[sender] = false;
 					}
 					pthread_mutex_unlock(&lock);
 				} else if (id == (uint32_t)ID_FAULT(sender)) {
 					atomic_fetch_add(&fault_rx, 1);
-					printf("FAULT from N%d: code 0x%02x detail 0x%02x\n", sender + 1,
+					log_line("FAULT from N%d: code 0x%02x detail 0x%02x", sender + 1,
 					       f.data[1], f.data[2]);
 					if (f.data[1] != FAULT_PEER_LOST) { /* PEER_LOST is informational */
 						pthread_mutex_lock(&lock);
@@ -798,7 +802,9 @@ static void *can_rx_thread(void *arg)
 
 static bool heard(int bus, int node, uint64_t now, uint64_t timeout)
 {
-	return last_hb_ns[bus][node] != 0 && now - last_hb_ns[bus][node] <= timeout;
+	/* can_rx takes its time before waiting for the lock, so a heartbeat can be
+	 * stored newer than the now the timer thread took. */
+	return last_hb_ns[bus][node] != 0 && elapsed_ns(now, last_hb_ns[bus][node]) <= timeout;
 }
 
 static void send_hb(uint64_t release_ns)
@@ -823,7 +829,7 @@ static void send_fault(uint8_t code, uint8_t detail, uint64_t release_ns)
 	d[1] = code;
 	d[2] = detail;
 	send_both_j(ID_FAULT(NODE_N1), d, false, J_FAULT_N1, release_ns);
-	printf("FAULT_N1 sent: code 0x%02x detail 0x%02x\n", code, detail);
+	log_line("FAULT_N1 sent: code 0x%02x detail 0x%02x", code, detail);
 }
 
 #define FAULT_QUEUE 8
@@ -889,7 +895,7 @@ static void monitor(uint64_t now)
 					    peer_state[n] == ZONE_ISOLATED));
 	}
 
-	bool udp_ok = have_udp && now - last_udp_ns < UDP_TIMEOUT_NS;
+	bool udp_ok = have_udp && elapsed_ns(now, last_udp_ns) < UDP_TIMEOUT_NS; /* same */
 	uint8_t lf = test_fault ? FAULT_TEST_BUTTON : (udp_ok ? FAULT_NONE : FAULT_UDP_TIMEOUT);
 	static bool reported_cockpit, last_cockpit_ok;
 	bool cockpit_ok = udp_ok && !test_fault;
@@ -947,8 +953,8 @@ static void monitor(uint64_t now)
 			if (!peer_alive[n]) {
 				len += snprintf(zone_event + len, room, " N%d lost (last HB A %lld ms, B %lld ms ago)",
 						n + 1,
-						last_hb_ns[BUS_A][n] ? (long long)((now - last_hb_ns[BUS_A][n]) / MS) : -1LL,
-						last_hb_ns[BUS_B][n] ? (long long)((now - last_hb_ns[BUS_B][n]) / MS) : -1LL);
+						last_hb_ns[BUS_A][n] ? (long long)(elapsed_ns(now, last_hb_ns[BUS_A][n]) / MS) : -1LL,
+						last_hb_ns[BUS_B][n] ? (long long)(elapsed_ns(now, last_hb_ns[BUS_B][n]) / MS) : -1LL);
 			} else if (peer_fault[n]) {
 				len += snprintf(zone_event + len, room, " N%d fault 0x%02x", n + 1,
 						peer_fault_code[n]);
@@ -997,7 +1003,7 @@ static void *timer_thread(void *arg)
 		pthread_mutex_unlock(&lock);
 
 		if (event[0] && !opt.quiet) {
-			printf("[N1 %.3fs] >> %s\n", (double)(now - t0_ns) / 1e9, event);
+			log_line("[N1 %.3fs] >> %s", (double)(now - t0_ns) / 1e9, event);
 		}
 
 		/*
@@ -1085,7 +1091,7 @@ static void *report_thread(void *arg)
 		bool d[NUM_BUSES] = {deg[BUS_A], deg[BUS_B]};
 		struct ctrl_cmd c = last_cmd;
 		int32_t raw[3] = {last_raw[0], last_raw[1], last_raw[2]};
-		uint64_t udp_age = have_udp ? (now - last_udp_ns) / MS : 0;
+		uint64_t udp_age = have_udp ? elapsed_ns(now, last_udp_ns) / MS : 0;
 		bool hu = have_udp;
 		enum blink_mode bm = z == ZONE_NORMAL ? selected : BLINK_HAZARD;
 		pthread_mutex_unlock(&lock);
@@ -1093,6 +1099,7 @@ static void *report_thread(void *arg)
 		if (opt.quiet) {
 			continue;
 		}
+		flockfile(stdout); /* one block: event lines wait until it's out */
 		printf("[N1 %.1fs] %s | peers: N2 %s%s N3 %s%s | local fault 0x%02x%s\n",
 		       (double)(now - start) / 1e9, zone_names[z], alive2 ? "ok" : "LOST",
 		       f2 ? " (fault)" : "", alive3 ? "ok" : "LOST", f3 ? " (fault)" : "", lf,
@@ -1174,6 +1181,7 @@ static void *report_thread(void *arg)
 // 				}
 // 			}
 // 		}
+		funlockfile(stdout);
 		fflush(stdout);
 	}
 	return NULL;
@@ -1310,6 +1318,7 @@ int main(int argc, char **argv)
 	}
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	log_start();
 	if (tp_init() < 0) {
 		perror("test points: /dev/gpiomem (continuing without them)");
 	} else {
@@ -1433,6 +1442,7 @@ int main(int argc, char **argv)
 
 	atomic_store(&stop, true);
 	tp_all_low();
+	log_flush();
 	printf("cockpit stopped\n");
 	fflush(stdout);
 	_exit(0); /* don't wait on worker threads blocked in poll/read/fgets */

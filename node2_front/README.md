@@ -104,7 +104,8 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
 - `relay` is frames N2 forwarded to the other bus (about 100/s: N1's and N3's
   heartbeats, one forward each); `tx ok` includes them. `skip` means the
   destination bus is degraded.
-- `DEG 1` (LED on): no other node heard on that bus for 44 ms. Pull one of
+- `DEG 1` (LED on): no other node heard on that bus for 44 ms. Also after a
+  bus-off, until this node gets a message out again. Pull one of
   this node's CANH/CANL jumpers and that bus's DEG comes on, `tx full` climbs on
   it, and everything keeps running on the other bus.
 - `not ready` at boot: SPI wiring, CS pin, or no 3V3 to the module.

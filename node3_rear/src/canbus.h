@@ -77,10 +77,16 @@ void canbus_note_tx_full(int bus);
 /* In a relay hook / handler: k_cycle_get_32() when rx_cb got this frame. */
 uint32_t canbus_rx_cycles(void);
 
-/* Aborts every transmission still pending on bus (stale frames on a dead link). */
+/*
+ * Aborts every transmission still pending on bus (stale frames on a dead link), and
+ * resets a controller that went bus-off or failed to start.
+ */
 void canbus_flush(int bus);
 
 bool canbus_bus_running(int bus);
+
+/* False from a bus-off until a frame has gone out again. */
+bool canbus_tx_works(int bus);
 void canbus_set_degraded(int bus, bool degraded);
 bool canbus_is_degraded(int bus);
 

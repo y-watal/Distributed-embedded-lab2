@@ -62,6 +62,11 @@ leads, and the PCB's self-test button shorts GPIO17 to GND. `cockpit` prints
 On the Mac, run the proxy as in Lab 2, pointed at the Pi:
 `python3 mac/mac_proxy.py --remote <pi-ip> --listen <mac-ip> --interval-ms 20`.
 
+Event lines (zone changes, FAULTs, Raft entries) are queued and written by a thread of
+their own (`log.c`), so a slow terminal can't hold up the heartbeat or Raft. If the queue
+overflows, lines are dropped with a note saying how many. For timing work, also run with
+`--rt`, and send the output to a file: `sudo ./cockpit --rt 80 --cpu 3 > cockpit.log`.
+
 While it runs, type `m` / `r` (corrupt the next CTRL), `t` / `c` (cockpit test
 fault on / off), `q` to quit. Once a second it prints:
 

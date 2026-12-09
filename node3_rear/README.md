@@ -112,7 +112,8 @@ in `src/lab3_config.h` to skip). Then, once a second, with all three nodes up:
 - N3 sees N1's frames twice per bus (N1's copy and N2's forward), and its own
   heartbeat comes back from N2 as `echo` (how many depends on which copy N2
   sees first).
-- `DEG 1` (LED on): no other node heard on that bus for 44 ms. Pull one of
+- `DEG 1` (LED on): no other node heard on that bus for 44 ms. Also after a
+  bus-off, until this node gets a message out again. Pull one of
   this node's CANH/CANL jumpers and that bus's DEG comes on, `tx full` climbs on
   it, and everything keeps running on the other bus.
 - `not ready` at boot: SPI wiring, CS pin, or no 3V3 to the module.

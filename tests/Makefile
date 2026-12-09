@@ -5,7 +5,7 @@ CFLAGS += -I../shared
 OUT ?= build
 
 TESTS = raft_agent raft_wire raft_transport raft_route timesync blink_phase raft_random \
-	raft_random_n2 raft_random_n3 speed_pid current_math
+	raft_random_n2 raft_random_n3 speed_pid current_math elapsed
 
 all: $(addprefix $(OUT)/,$(TESTS))
 	@for t in $(TESTS); do ./$(OUT)/$$t > /dev/null && echo "PASS $$t" || { echo "FAIL $$t"; exit 1; }; done

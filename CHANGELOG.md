@@ -8,6 +8,13 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Rear motor direction flipped back (N3)
+- **Changed:** removed `motors-reversed` from `node3_rear/app.overlay`: forward drive
+  is the Lab 2 H-bridge inputs again (IN1-IN4 = 0,1,1,0) on the PCB, and the motor
+  current signs with it (left reads negative, flipped in software, so forward is
+  positive). The option stays in the code: add `motors-reversed;` to flip it again.
+- Not yet checked on the car.
+
 ### Raft history file on the Pi (N1)
 - **Added:** `raft.log` (in the cockpit's folder; `COCKPIT_RAFT_LOG` overrides), a
   readable history kept across runs: a header per run, every Raft line the cockpit

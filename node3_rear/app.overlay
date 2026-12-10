@@ -39,8 +39,10 @@
 		       <&pwm4 3 PWM_USEC(100) PWM_POLARITY_NORMAL>;	/* ENB, PB8: TP506 */
 		pwm-names = "motor_left", "motor_right";
 
-		/* With the Lab 2 H-bridge inputs both motors ran backward on the PCB. */
-		motors-reversed;
+		/*
+		 * Forward drive uses the Lab 2 H-bridge inputs. If both motors run backward,
+		 * add: motors-reversed; (flips the current signs with it).
+		 */
 
 		/*
 		 * Encoders (src/encoder.c). The PCB has A on CH2 and B on CH1, the

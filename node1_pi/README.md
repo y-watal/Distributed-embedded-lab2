@@ -62,6 +62,17 @@ leads, and the PCB's self-test button shorts GPIO17 to GND. `cockpit` prints
 On the Mac, run the proxy as in Lab 2, pointed at the Pi:
 `python3 mac/mac_proxy.py --remote <pi-ip> --listen <mac-ip> --interval-ms 20`.
 
+Over Wi-Fi, run it through `mac/steady_wifi.sh` instead, with the same arguments, from
+`mac/`: `./steady_wifi.sh --steer 0 --throttle 1 --brake 2` in place of
+`python mac_proxy.py --steer 0 --throttle 1 --brake 2` (add `--remote <pi-ip>` if the
+Pi's IP needs setting). It uses the same `python`, an active venv included. While the
+proxy runs it holds macOS's AWDL link down (AirDrop, Handoff, Sidecar), which
+otherwise takes the radio off-channel for 50-200 ms at a time, and keeps the Mac
+awake; both come back when the proxy stops. It asks for your password once. The
+proxy itself sends at Wi-Fi's voice priority. `mac/steady_wifi.sh --check <pi-ip>`
+measures 30 s of round trips with Wi-Fi as it is; `--check-steady <pi-ip>` with
+AWDL held down. `PYTHON=/path/to/python` picks another interpreter.
+
 Event lines (zone changes, FAULTs, Raft entries) are queued and written by a thread of
 their own (`log.c`), so a slow terminal can't hold up the heartbeat or Raft. If the queue
 overflows, lines are dropped with a note saying how many. For timing work, also run with

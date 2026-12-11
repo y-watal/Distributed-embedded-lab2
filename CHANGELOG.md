@@ -8,6 +8,20 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Steadier Wi-Fi for the Mac proxy
+- **Added:** `mac/steady_wifi.sh` runs `mac_proxy.py` (same arguments) with macOS's
+  AWDL link (`awdl0`, `llw0`: AirDrop, Handoff, Sidecar) held down and the Mac kept
+  awake. AWDL takes the radio off-channel for 50-200 ms; the cockpit faults after 90 ms
+  without a wheel packet. A root helper re-checks every second (macOS brings AWDL back
+  on demand) and restores it when the script ends, even after Ctrl-C or `kill -9`.
+  `--check` / `--check-steady` measure 30 s of round trips.
+- **Changed:** `mac_proxy.py` sends at Wi-Fi's voice priority (macOS
+  `SO_NET_SERVICE_TYPE` = voice; DSCP EF elsewhere), ahead of bulk traffic on the
+  Mac's uplink. Shown in its start line.
+- **Tests:** hold, macOS re-enabling AWDL mid-run, and restore after Ctrl-C or a hard
+  kill, with stand-ins for `sudo` and `ifconfig`; the latency check run for real. Not
+  yet run with the real `sudo` or with the car.
+
 ### Rear motor direction flipped back (N3)
 - **Changed:** removed `motors-reversed` from `node3_rear/app.overlay`: forward drive
   is the Lab 2 H-bridge inputs again (IN1-IN4 = 0,1,1,0) on the PCB, and the motor

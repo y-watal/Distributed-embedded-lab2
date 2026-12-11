@@ -153,6 +153,20 @@ def probe(js):
 
 # --- main ------------------------------------------------------------------
 
+def voice_priority(sock):
+    """Ask Wi-Fi to send these packets in its voice queue (WMM AC_VO), ahead of
+    bulk traffic. macOS: SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO; elsewhere,
+    DSCP EF. Uplink only (this Mac to the router); returns what was set."""
+    try:
+        if sys.platform == "darwin":
+            sock.setsockopt(socket.SOL_SOCKET, 0x1116, 4)  # SO_NET_SERVICE_TYPE, VO
+            return "voice (SO_NET_SERVICE_TYPE)"
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0xB8)  # DSCP EF
+        return "voice (DSCP EF)"
+    except OSError as e:
+        return "normal (%s)" % e
+
+
 def main():
     ap = argparse.ArgumentParser(description="Wheel -> UDP proxy (macOS/Linux)")
     ap.add_argument("--remote", default="192.168.2.2",
@@ -200,6 +214,7 @@ def main():
             sys.exit("--%s %d is out of range; run --probe first." % (name, idx))
 
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    priority = voice_priority(tx)
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx.bind((args.listen, args.recv_port))
     rx.setblocking(False)
@@ -222,8 +237,9 @@ def main():
             slow[step] = t - t_start
         return t
 
-    print("Sending to %s:%d every %dms, listening on %s:%d. Ctrl-C to stop.\n"
-          % (args.remote, args.send_port, args.interval_ms,
+    print("Sending to %s:%d every %dms (Wi-Fi priority: %s), listening on %s:%d. "
+          "Ctrl-C to stop.\n"
+          % (args.remote, args.send_port, args.interval_ms, priority,
              args.listen, args.recv_port))
 
     try:

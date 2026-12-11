@@ -5,6 +5,7 @@
 #ifndef SPEED_PID_H
 #define SPEED_PID_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Lab 2 tuning */
@@ -71,6 +72,36 @@ static inline uint16_t speed_to_duty(struct speed_pid *pid, float target, float 
 	output = feedforward + PID_KP * error + pid->integral - PID_KD * speed_derivative;
 	pid->previous_speed = measured;
 	return (uint16_t)clamp_float(output, 0.0f, MAX_OUTPUT_DUTY);
+}
+
+/*
+ * Full throttle is full power. The speed loop tops out at MAX_TARGET_SPEED_MM_S
+ * (about 70 % duty), so at the top of the pedal the duty blends linearly from
+ * the loop's output (at FULL_POWER_FROM) to MAX_OUTPUT_DUTY (at FULL_POWER_AT
+ * and above), whatever the wheel speed. Throttle in CTRL counts, 0..255.
+ */
+#define FULL_POWER_FROM 230 /* about 90 % pedal */
+#define FULL_POWER_AT   250 /* about 98 %: a fully pressed pedal always gets here */
+
+/* True when the throttle is in the blend: the speed loop's correction should
+ * restart (its target is below what the motors are driven to). */
+static inline bool full_power_zone(uint8_t throttle)
+{
+	return throttle > FULL_POWER_FROM;
+}
+
+static inline uint16_t full_throttle_duty(uint16_t duty, uint8_t throttle)
+{
+	if (throttle <= FULL_POWER_FROM) {
+		return duty;
+	}
+	if (throttle >= FULL_POWER_AT) {
+		return (uint16_t)MAX_OUTPUT_DUTY;
+	}
+	float k = (float)(throttle - FULL_POWER_FROM) / (float)(FULL_POWER_AT - FULL_POWER_FROM);
+	float out = (float)duty + (MAX_OUTPUT_DUTY - (float)duty) * k;
+
+	return (uint16_t)clamp_float(out, 0.0f, MAX_OUTPUT_DUTY);
 }
 
 #endif /* SPEED_PID_H */

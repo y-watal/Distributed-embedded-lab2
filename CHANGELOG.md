@@ -8,6 +8,20 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Full throttle is full duty (N3)
+- **Before:** full throttle asked the speed loop for 650 mm/s (Lab 2's speed at about
+  70 % duty), so the motors never got full power.
+- **Now:** forward, above throttle 230 (about 90 % pedal) the duty blends linearly from
+  the speed loop's output to 100 %, reached at 250 (about 98 %, so a fully pressed pedal
+  always gets there). `full_throttle_duty()` in `speed_pid.h`, used by both the speed
+  loop and the open-loop build. The loop's correction restarts while in the blend, so
+  it doesn't wind down and cut power when the pedal comes back. Reverse is unchanged
+  (half speed).
+- **Watch:** full power draws more current, so the 1 A, 100 ms overcurrent trip may
+  catch hard starts on the ground.
+- **Tests:** `tests/speed_pid_test.c` (blend values, never below the loop's duty,
+  rising with the pedal). Not yet run on the car.
+
 ### Reverse on wheel button 1
 - **Changed:** the proxy's wheel button 1 no longer injects out-of-range steering and
   throttle; each press toggles reverse (`--reverse-button N`, `-1` none;

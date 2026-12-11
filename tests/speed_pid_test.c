@@ -75,5 +75,25 @@ int main(void)
 	printf("reversed encoder: duty %u, %.0f mm/s\n", duty, m.speed);
 	assert(duty == (uint16_t)speed_feedforward(325.0f));
 	printf("speed_pid: all passed\n");
+	/* Full throttle is full duty: unchanged up to FULL_POWER_FROM, 100 % from
+	 * FULL_POWER_AT, a straight blend between, never lower than the loop's. */
+	assert(full_throttle_duty(700, 0) == 700);
+	assert(full_throttle_duty(700, FULL_POWER_FROM) == 700);
+	assert(full_throttle_duty(700, FULL_POWER_AT) == 1000);
+	assert(full_throttle_duty(0, 255) == 1000);
+	assert(full_throttle_duty(600, (FULL_POWER_FROM + FULL_POWER_AT) / 2) == 800);
+	assert(!full_power_zone(FULL_POWER_FROM) && full_power_zone(FULL_POWER_FROM + 1));
+	for (int t = 0; t <= 255; t++) {
+		for (int d = 0; d <= 1000; d += 50) {
+			uint16_t out = full_throttle_duty((uint16_t)d, (uint8_t)t);
+
+			assert(out >= d && out <= 1000);
+			if (t > 0) {
+				assert(out >= full_throttle_duty((uint16_t)d, (uint8_t)(t - 1)));
+			}
+		}
+	}
+	/* The pedal's full count reaches full power. */
+	assert((32767 >> 7) >= FULL_POWER_AT);
 	return 0;
 }

@@ -10,6 +10,8 @@
  *  target speed from the throttle. CTRL_REVERSE selects reverse (direction.h):
  *  the motors change direction only once stopped with the throttle released,
  *  braking until then; reverse targets REVERSE_SPEED_FRACTION of the speed.
+ *  Full throttle forward is full duty (speed_pid.h full_throttle_duty): the
+ *  duty blends to 100 % over the top of the pedal, past the speed loop.
  *
  *  PID (PRIO_PID) runs every PID_PERIOD_MS: encoders -> Lab 2's feedforward +
  *  PI loop (speed_pid.h) -> motor duty, while the mode is DRIVE. DRIVE only sets
@@ -65,6 +67,7 @@ static const char *const mode_names[] = {"OFF", "COAST", "BRAKE",
 K_MUTEX_DEFINE(drive_lock);
 static enum drive_mode mode = DRIVE_OFF; /* drive_lock */
 static float target_mm_s;                 /* drive_lock */
+static uint8_t throttle_cmd;              /* drive_lock: CTRL throttle, for full power */
 static uint32_t pid_epoch;                /* drive_lock: bumped when PID must restart */
 static struct direction dir;              /* drive_lock: engaged direction */
 
@@ -209,6 +212,9 @@ static void drive_thread(void *p1, void *p2, void *p3)
 					target_mm_s = 0.0f;
 				} else {
 					target_mm_s = throttle_to_target_speed(cmd.throttle);
+					/* Full power at the top of the pedal: forward only
+					 * (reverse stays at REVERSE_SPEED_FRACTION). */
+					throttle_cmd = dir.reverse ? 0 : cmd.throttle;
 					if (dir.reverse) {
 						target_mm_s *= REVERSE_SPEED_FRACTION;
 					}
@@ -219,7 +225,8 @@ static void drive_thread(void *p1, void *p2, void *p3)
 #if DRIVE_PID_ENABLED
 						set_mode_locked(DRIVE_RUN); /* PID writes the duty */
 #else
-						uint16_t duty = target_to_duty(target_mm_s);
+						uint16_t duty = full_throttle_duty(target_to_duty(target_mm_s),
+										   throttle_cmd);
 
 						if (motor_set_duties_permille(duty, duty) == 0) {
 							set_mode_locked(DRIVE_RUN);
@@ -260,6 +267,7 @@ static void pid_thread(void *p1, void *p2, void *p3)
 		k_mutex_lock(&drive_lock, K_FOREVER);
 		bool active = mode == DRIVE_RUN;
 		float target = target_mm_s;
+		uint8_t throttle = throttle_cmd;
 		uint32_t epoch = pid_epoch;
 		struct direction d = dir;
 		k_mutex_unlock(&drive_lock);
@@ -298,6 +306,16 @@ static void pid_thread(void *p1, void *p2, void *p3)
 						direction_speed(&d, rd.left_velocity_mm_s), elapsed_s);
 		uint16_t duty_r = speed_to_duty(&right_pid, target,
 						direction_speed(&d, rd.right_velocity_mm_s), elapsed_s);
+
+		/* Top of the pedal: blend to full duty. The loop's target is below the
+		 * speed this reaches, so restart its correction rather than let it wind
+		 * down and cut power when the pedal comes back. */
+		if (full_power_zone(throttle)) {
+			reset_pid(&left_pid);
+			reset_pid(&right_pid);
+		}
+		duty_l = full_throttle_duty(duty_l, throttle);
+		duty_r = full_throttle_duty(duty_r, throttle);
 
 		/* Write only if DRIVE hasn't changed the mode while we computed. */
 		k_mutex_lock(&drive_lock, K_FOREVER);

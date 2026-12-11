@@ -7,7 +7,9 @@
  *  NORMAL and CTRL is fresh; BRAKE when brake >=
  *  CTRL_BRAKE_ACTIVE (brake wins over throttle, applied immediately - this is
  *  the end of the brake chain); COAST at zero throttle; otherwise DRIVE with a
- *  target speed from the throttle.
+ *  target speed from the throttle. CTRL_REVERSE selects reverse (direction.h):
+ *  the motors change direction only once stopped with the throttle released,
+ *  braking until then; reverse targets REVERSE_SPEED_FRACTION of the speed.
  *
  *  PID (PRIO_PID) runs every PID_PERIOD_MS: encoders -> Lab 2's feedforward +
  *  PI loop (speed_pid.h) -> motor duty, while the mode is DRIVE. DRIVE only sets
@@ -31,6 +33,7 @@
 #include "app.h"
 #include "catalog.h"
 #include "ctrl.h"
+#include "direction.h"
 #include "current_sensor.h"
 #include "encoder.h"
 #include "evlog.h"
@@ -63,11 +66,13 @@ K_MUTEX_DEFINE(drive_lock);
 static enum drive_mode mode = DRIVE_OFF; /* drive_lock */
 static float target_mm_s;                 /* drive_lock */
 static uint32_t pid_epoch;                /* drive_lock: bumped when PID must restart */
+static struct direction dir;              /* drive_lock: engaged direction */
 
 /* Telemetry for the report thread. */
 static atomic_t t_mode = ATOMIC_INIT(DRIVE_OFF);
 static atomic_t t_target, t_speed_l, t_speed_r, t_duty_l, t_duty_r, t_encoder_err;
 static atomic_t tripped_mask, trips; /* motor overcurrent: bit 0 left, bit 1 right */
+static atomic_t t_reverse, t_dir_hold; /* engaged reverse; waiting to change direction */
 
 /*
  * CURRENT thread, once per 20 ms window and motor. Counts only while the motor is
@@ -181,13 +186,32 @@ static void drive_thread(void *p1, void *p2, void *p3)
 				set_mode_locked(DRIVE_COAST);
 				apply = true;
 			}
+			enum direction_action da = DIRECTION_DRIVE;
+
 			if (mode != DRIVE_OFF && apply) {
-				if (cmd.brake >= CTRL_BRAKE_ACTIVE) {
-					motor_brake(); /* brake wins over throttle and PID */
+				da = direction_step(&dir, (cmd.buttons & CTRL_REVERSE) != 0,
+						    throttle_to_target_speed(cmd.throttle) == 0.0f,
+						    (int32_t)atomic_get(&t_speed_l),
+						    (int32_t)atomic_get(&t_speed_r));
+				if (da == DIRECTION_SWITCH) {
+					motor_set_reverse(dir.reverse);
+					atomic_set(&t_reverse, dir.reverse);
+					evlog("drive: %s engaged", dir.reverse ? "REVERSE" : "forward");
+				}
+				atomic_set(&t_dir_hold, da == DIRECTION_HOLD);
+			}
+			if (mode != DRIVE_OFF && apply) {
+				if (cmd.brake >= CTRL_BRAKE_ACTIVE || da == DIRECTION_HOLD) {
+					/* Brake wins over throttle and PID; also holds the car
+					 * until it stops for a change of direction. */
+					motor_brake();
 					set_mode_locked(DRIVE_BRAKE);
 					target_mm_s = 0.0f;
 				} else {
 					target_mm_s = throttle_to_target_speed(cmd.throttle);
+					if (dir.reverse) {
+						target_mm_s *= REVERSE_SPEED_FRACTION;
+					}
 					if (target_mm_s == 0.0f) {
 						motor_set_duties_permille(0, 0); /* coast */
 						set_mode_locked(DRIVE_COAST);
@@ -237,6 +261,7 @@ static void pid_thread(void *p1, void *p2, void *p3)
 		bool active = mode == DRIVE_RUN;
 		float target = target_mm_s;
 		uint32_t epoch = pid_epoch;
+		struct direction d = dir;
 		k_mutex_unlock(&drive_lock);
 
 		/* Read in every mode: each velocity covers just the last period. */
@@ -268,8 +293,11 @@ static void pid_thread(void *p1, void *p2, void *p3)
 			continue;
 		}
 
-		uint16_t duty_l = speed_to_duty(&left_pid, target, (float)rd.left_velocity_mm_s, elapsed_s);
-		uint16_t duty_r = speed_to_duty(&right_pid, target, (float)rd.right_velocity_mm_s, elapsed_s);
+		/* Speeds in the driven direction, so reverse uses the same loop. */
+		uint16_t duty_l = speed_to_duty(&left_pid, target,
+						direction_speed(&d, rd.left_velocity_mm_s), elapsed_s);
+		uint16_t duty_r = speed_to_duty(&right_pid, target,
+						direction_speed(&d, rd.right_velocity_mm_s), elapsed_s);
 
 		/* Write only if DRIVE hasn't changed the mode while we computed. */
 		k_mutex_lock(&drive_lock, K_FOREVER);
@@ -325,8 +353,12 @@ void app_report(void)
 {
 	int32_t ma;
 
-	printk("  drive: %s target %ld mm/s", mode_names[atomic_get(&t_mode)],
-	       (long)atomic_get(&t_target));
+	printk("  drive: %s %s target %ld mm/s", atomic_get(&t_reverse) ? "REVERSE" : "forward",
+	       mode_names[atomic_get(&t_mode)], (long)atomic_get(&t_target));
+	if (atomic_get(&t_dir_hold)) {
+		printk(" | changing to %s: stop and release the throttle",
+		       atomic_get(&t_reverse) ? "forward" : "REVERSE");
+	}
 	if (atomic_get(&tripped_mask)) {
 		printk(" | OVERCURRENT %s%s", (atomic_get(&tripped_mask) & BIT(0)) ? "L" : "",
 		       (atomic_get(&tripped_mask) & BIT(1)) ? "R" : "");

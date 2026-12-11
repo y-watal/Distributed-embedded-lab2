@@ -70,19 +70,18 @@ BUTTON_DOWN = 0x80          # DirectInput sets the high bit of the byte
 # change this to match rather than rescaling on the Pi.
 AXIS_MAX = 32767
 
-# Fault injection: while the fault button is held, lX and lY are sent as these
-# raw values instead of the clamped wheel readings. Both sit outside the valid
-# range [-32767, 32766] so the Pi's range check should reject them. They still
-# fit in the 32-bit int fields of DIJOYSTATE2.
-FAULT_STEER = -40000      # below -32767
-FAULT_THROTTLE = 40000    # above  32766
+# Reverse: each press of the reverse button toggles reverse, and while reverse
+# is selected this rgbButtons[] slot is held down (0x80). It sits past any real
+# wheel button; the Pi turns it into CTRL's reverse bit (LAB2_REVERSE_BUTTON_SLOT
+# in shared/protocol.h). The rear only changes direction once the car has
+# stopped and the throttle is released.
+REVERSE_BUTTON_SLOT = 127
+REVERSE_DEBOUNCE_S = 0.25
 
 
-def pack_state(steer, throttle, brake, buttons, raw_steer=None, raw_throttle=None):
-    """steer in [-1, 1]; throttle and brake in [0, 1]; buttons a list of bools.
-
-    raw_steer / raw_throttle, when given, are written straight into lX / lY
-    with no scaling or clamping (used for out-of-range fault injection).
+def pack_state(steer, throttle, brake, buttons, reverse=False):
+    """steer in [-1, 1]; throttle and brake in [0, 1]; buttons a list of bools;
+    reverse True while reverse is selected.
 
     Convention, which you should record in the team-defined values table:
       lX   = -AXIS_MAX full left   ..  +AXIS_MAX full right
@@ -92,14 +91,11 @@ def pack_state(steer, throttle, brake, buttons, raw_steer=None, raw_throttle=Non
     lX = int(max(-1.0, min(1.0, steer)) * AXIS_MAX)
     lY = int(max(0.0, min(1.0, throttle)) * AXIS_MAX)
     lRz = int(max(0.0, min(1.0, brake)) * AXIS_MAX)
-    if raw_steer is not None:
-        lX = int(raw_steer)
-    if raw_throttle is not None:
-        lY = int(raw_throttle)
 
     btn = bytearray(128)
-    for i, pressed in enumerate(buttons[:128]):
+    for i, pressed in enumerate(buttons[:REVERSE_BUTTON_SLOT]):
         btn[i] = BUTTON_DOWN if pressed else 0
+    btn[REVERSE_BUTTON_SLOT] = BUTTON_DOWN if reverse else 0
 
     return DIJOYSTATE2.pack(
         lX, lY, 0, 0, 0, lRz,          # lX lY lZ lRx lRy lRz
@@ -183,13 +179,10 @@ def main():
     ap.add_argument("--brake", type=int, default=2, help="axis index")
     ap.add_argument("--invert-throttle", action="store_true")
     ap.add_argument("--invert-brake", action="store_true")
-    ap.add_argument("--fault-button", type=int, default=1,
-                    help="button index (as shown by --probe) that injects "
-                         "out-of-range steer/throttle while held; -1 disables")
-    ap.add_argument("--fault-steer", type=int, default=FAULT_STEER,
-                    help="raw lX sent while fault button held (default %(default)s)")
-    ap.add_argument("--fault-throttle", type=int, default=FAULT_THROTTLE,
-                    help="raw lY sent while fault button held (default %(default)s)")
+    ap.add_argument("--reverse-button", type=int, default=1,
+                    help="button index (as shown by --probe) whose press toggles "
+                         "reverse (default %(default)s); -1 disables. Out-of-range "
+                         "injection is on the cockpit's 'r' key")
     ap.add_argument("--probe", action="store_true",
                     help="print live axis values and exit")
     ap.add_argument("--quiet", action="store_true")
@@ -200,9 +193,9 @@ def main():
     args = ap.parse_args()
 
     js = open_wheel(args.device)
-    if args.fault_button >= js.get_numbuttons():
-        sys.exit("--fault-button %d is out of range; wheel has %d buttons."
-                 % (args.fault_button, js.get_numbuttons()))
+    if args.reverse_button >= js.get_numbuttons():
+        sys.exit("--reverse-button %d is out of range; wheel has %d buttons."
+                 % (args.reverse_button, js.get_numbuttons()))
 
     if args.probe:
         probe(js)
@@ -227,6 +220,9 @@ def main():
     # A gap seen here is the Mac's fault; a gap the Pi sees but this doesn't
     # report is the network's.
     last_send = None
+    reverse = False  # forward at start
+    reverse_was_pressed = False
+    last_toggle = 0.0
     stalls = 0
     worst_gap = 0.0
     slow = {}  # step -> longest single run of it since the last send, seconds
@@ -252,18 +248,19 @@ def main():
             throttle = pedal(js.get_axis(args.throttle), args.invert_throttle)
             brake = pedal(js.get_axis(args.brake), args.invert_brake)
             buttons = [js.get_button(i) for i in range(js.get_numbuttons())]
-            inject = (0 <= args.fault_button < len(buttons)
-                      and bool(buttons[args.fault_button]))
+            pressed = (0 <= args.reverse_button < len(buttons)
+                       and bool(buttons[args.reverse_button]))
+            if pressed and not reverse_was_pressed and t - last_toggle >= REVERSE_DEBOUNCE_S:
+                reverse = not reverse  # each press toggles
+                last_toggle = t
+                if not args.quiet:
+                    print("\n%s selected" % ("REVERSE" if reverse else "Forward"), flush=True)
+            reverse_was_pressed = pressed
 
             now = timed("read wheel", t)
             if now >= next_tx:
                 next_tx += period
-                if inject:
-                    state = pack_state(steer, throttle, brake, buttons,
-                                       raw_steer=args.fault_steer,
-                                       raw_throttle=args.fault_throttle)
-                else:
-                    state = pack_state(steer, throttle, brake, buttons)
+                state = pack_state(steer, throttle, brake, buttons, reverse)
                 packet = counter.to_bytes(4, "little") + state
                 try:
                     tx.sendto(packet, (args.remote, args.send_port))
@@ -297,11 +294,10 @@ def main():
             t = timed("drain force", now)
 
             if not args.quiet:
-                print("\rsteer %+.3f  thr %.2f  brk %.2f  sent %6d  force %s  %s"
+                print("\rsteer %+.3f  thr %.2f  brk %.2f  sent %6d  force %s  %-7s"
                       % (steer, throttle, brake, counter,
                          "--" if last_force is None else "%+4d" % last_force,
-                         "INJECT lX=%d lY=%d" % (args.fault_steer, args.fault_throttle)
-                         if inject else " " * 24),
+                         "REVERSE" if reverse else "forward"),
                       end="", flush=True)
                 t = timed("print status", t)
 

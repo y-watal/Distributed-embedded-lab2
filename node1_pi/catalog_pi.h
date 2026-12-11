@@ -31,14 +31,14 @@ static inline int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi)
  * out-of-range encoding in a uint8 and are clamped.
  */
 static inline void ctrl_from_lab2(int32_t steer, int32_t throttle, int32_t brake, bool btn4,
-				  bool btn5, bool btn10, struct ctrl_cmd *cmd)
+				  bool btn5, bool btn10, bool reverse, struct ctrl_cmd *cmd)
 {
 	cmd->steer = (steer >= CTRL_STEER_MIN && steer <= CTRL_STEER_MAX) ? (int16_t)steer
 									    : CTRL_STEER_INVALID;
 	cmd->throttle = (uint8_t)(clamp_i32(throttle, 0, 32767) >> CTRL_PEDAL_SHIFT);
 	cmd->brake = (uint8_t)(clamp_i32(brake, 0, 32767) >> CTRL_PEDAL_SHIFT);
 	cmd->buttons = (uint8_t)((btn4 ? CTRL_BTN4 : 0) | (btn5 ? CTRL_BTN5 : 0) |
-				 (btn10 ? CTRL_BTN10 : 0));
+				 (btn10 ? CTRL_BTN10 : 0) | (reverse ? CTRL_REVERSE : 0));
 }
 
 /* Catalog IDs in a fixed order, for per-ID counters and sequence numbers. */

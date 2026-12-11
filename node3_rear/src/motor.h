@@ -14,6 +14,9 @@
 int motor_init(void); /* ends in brake, drive not allowed */
 int motor_set_drive_allowed(bool allowed); /* false = dynamic brake */
 int motor_brake(void);
+/* Direction for the next drive: false forward, true reverse. Takes effect on
+ * the next motor_set_duties_permille(); the caller changes it only when stopped. */
+void motor_set_reverse(bool reverse);
 
 /* 0 coasts; 1000 is full PWM duty. -EPERM unless drive is allowed. */
 int motor_set_duties_permille(uint16_t left_duty, uint16_t right_duty);

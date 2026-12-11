@@ -28,6 +28,8 @@ SENDER = {ID_CTRL: N1, ID_BLINK: N1, ID_FORCE: N2,
 CTRL_STEER_MIN, CTRL_STEER_MAX = -32767, 32766   # Lab 2 raw steering
 CTRL_PEDAL_SHIFT = 7                             # Lab 2 raw pedal (0..32767) >> 7 -> 0..255
 CTRL_BTN4, CTRL_BTN5, CTRL_BTN10 = 0x01, 0x02, 0x04
+CTRL_REVERSE = 0x08                              # reverse selected (proxy's reverse button)
+LAB2_REVERSE_BUTTON_SLOT = 127                   # rgbButtons[] slot the proxy holds for it
 
 
 def crc8_j1850(data):
@@ -55,7 +57,7 @@ def ctrl_payload(seq, steer, throttle, brake, buttons):
     return bytes(data)
 
 
-def ctrl_from_lab2(raw_steer, raw_throttle, raw_brake, btn4, btn5, btn10):
+def ctrl_from_lab2(raw_steer, raw_throttle, raw_brake, btn4, btn5, btn10, reverse=False):
     """Maps Lab 2's raw wheel values onto CTRL fields: (steer, throttle, brake, buttons).
 
     Steering outside Lab 2's valid range is sent as -32768, which receivers reject
@@ -65,5 +67,6 @@ def ctrl_from_lab2(raw_steer, raw_throttle, raw_brake, btn4, btn5, btn10):
     steer = raw_steer if CTRL_STEER_MIN <= raw_steer <= CTRL_STEER_MAX else -32768
     throttle = min(max(raw_throttle, 0), 32767) >> CTRL_PEDAL_SHIFT
     brake = min(max(raw_brake, 0), 32767) >> CTRL_PEDAL_SHIFT
-    buttons = (CTRL_BTN4 if btn4 else 0) | (CTRL_BTN5 if btn5 else 0) | (CTRL_BTN10 if btn10 else 0)
+    buttons = ((CTRL_BTN4 if btn4 else 0) | (CTRL_BTN5 if btn5 else 0) | (CTRL_BTN10 if btn10 else 0)
+               | (CTRL_REVERSE if reverse else 0))
     return steer, throttle, brake, buttons

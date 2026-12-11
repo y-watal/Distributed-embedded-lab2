@@ -5,7 +5,7 @@ CFLAGS += -I../shared
 OUT ?= build
 
 TESTS = raft_agent raft_wire raft_transport raft_route timesync blink_phase raft_random \
-	raft_random_n2 raft_random_n3 speed_pid current_math elapsed overload
+	raft_random_n2 raft_random_n3 speed_pid current_math elapsed overload direction
 
 all: $(addprefix $(OUT)/,$(TESTS))
 	@for t in $(TESTS); do ./$(OUT)/$$t > /dev/null && echo "PASS $$t" || { echo "FAIL $$t"; exit 1; }; done
@@ -23,6 +23,9 @@ $(OUT)/speed_pid: speed_pid_test.c ../node3_rear/src/speed_pid.h | $(OUT)
 	$(CC) $(CFLAGS) -I../node3_rear/src -o $@ speed_pid_test.c -lm
 $(OUT)/overload: overload_test.c ../shared/overload.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ overload_test.c
+
+$(OUT)/direction: direction_test.c ../node3_rear/src/direction.h | $(OUT)
+	$(CC) $(CFLAGS) -I../node3_rear/src -o $@ direction_test.c
 # Random-leader mode with the seed that makes the cockpit win.
 $(OUT)/raft_random: raft_random_test.c ../shared/raft_agent.c ../shared/*.h | $(OUT)
 	$(CC) $(CFLAGS) -DRAFT_DEFAULT_LEADER=-1 -DRAFT_ELECTION_SEED=RAFT_SEED_PI_WINS \

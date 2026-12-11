@@ -24,7 +24,11 @@ stream from the Mac proxy and drives both CAN buses:
   sends the wheel packets, as in Lab 2).
 - **Bad-input injection**: type `r` (next CTRL out of range) or `m` (next CTRL
   bad CRC), or send SIGUSR2 / SIGUSR1. A wheel value outside Lab 2's range
-  (the proxy's fault button) also goes out as out-of-range steering.
+  also goes out as out-of-range steering. (The proxy's wheel button 1 now toggles
+  reverse instead.)
+- **Reverse**: the proxy holds `rgbButtons[127]` while reverse is selected; the Pi
+  sets CTRL's reverse bit (bit 3 of byte 5). The `CTRL sent` line shows `REVERSE`
+  or `forward`.
 - **Test points** (`testpoints.h`): UDP_RX on each wheel packet, CMD_TX right
   after the CTRL write to bus A, CAN_TX_A/B on every frame written, CAN_RX_A/B on
   every N2/N3 frame read (PCB only), DEG_A/B, ERR.

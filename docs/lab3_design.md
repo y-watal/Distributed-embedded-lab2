@@ -27,7 +27,7 @@ copies; high nibble = flags (none defined, 0). Receivers drop repeats of an
   - throttle and brake: Lab 2's raw 0..32767 shifted right by 7 into 0..255.
     Lab 2's thresholds become: throttle deadband 300 raw -> 2, brake active
     500 raw -> 4 (512 raw)
-  - buttons 4 / 5 / 10: bits 0 / 1 / 2 of byte 5, other bits must be 0
+  - buttons 4 / 5 / 10: bits 0 / 1 / 2 of byte 5; reverse selected: bit 3; other bits must be 0
   - byte 6: **CRC-8/SAE-J1850** (polynomial 0x1D, init 0xFF, final XOR 0xFF,
     no reflection; check value "123456789" -> 0x4B) over bytes 0-5, so the
     sequence byte is covered. Byte 7 is reserved and must be 0

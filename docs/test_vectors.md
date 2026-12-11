@@ -45,5 +45,5 @@ Extra options: `--throttle N`, `--brake N`, `--button N` (repeatable), `--counte
 | Usage | What it does |
 |---|---|
 | `python3 mac/mac_proxy.py` | Streams the live wheel, pedals and buttons to the car every 20 ms |
-| Hold wheel button 1 while running | Injects a fault (steer −40000, throttle 40000): `BAD_RANGE`, brake, hazards. Release to recover |
+| Press wheel button 1 while running | Toggles reverse (`REVERSE selected` / `Forward selected`). The rear brakes until the car stops and the throttle is released, then drives the other way; reverse is half speed. `--reverse-button N` picks another button, `-1` none. Out-of-range injection: the cockpit's `r` key |
 | `python3 mac/mac_proxy.py --probe` | Prints live axis values and exits |

@@ -51,6 +51,8 @@ static bool drive_allowed;
 static enum motor_mode current_mode = MOTOR_MODE_UNKNOWN;
 static uint16_t current_left_duty;
 static uint16_t current_right_duty;
+static bool reverse;         /* motor_mutex: direction requested */
+static bool current_reverse; /* motor_mutex: direction the inputs are set for */
 
 static int set_input(enum motor_pin pin, int value)
 {
@@ -130,18 +132,21 @@ static int drive_locked(uint16_t left_duty, uint16_t right_duty)
 {
 	int ret;
 
-	if (current_mode == MOTOR_MODE_DRIVE && current_left_duty == left_duty &&
-	    current_right_duty == right_duty) {
+	if (current_mode == MOTOR_MODE_DRIVE && current_reverse == reverse &&
+	    current_left_duty == left_duty && current_right_duty == right_duty) {
 		return 0;
 	}
 
-	if (current_mode != MOTOR_MODE_DRIVE) {
+	if (current_mode != MOTOR_MODE_DRIVE || current_reverse != reverse) {
+		/* Both motors forward (or both backward) in the vehicle frame. */
+		bool backward = REVERSED != reverse;
+
 		ret = set_enable_pulses(0, 0);
-		/* Both motors forward in the vehicle frame. */
-		ret = ret ? ret : (REVERSED ? set_inputs(1, 0, 0, 1) : set_inputs(0, 1, 1, 0));
+		ret = ret ? ret : (backward ? set_inputs(1, 0, 0, 1) : set_inputs(0, 1, 1, 0));
 		if (ret < 0) {
 			return ret;
 		}
+		current_reverse = reverse;
 	}
 
 	uint32_t left_pulse = (uint32_t)((uint64_t)left_enable.period * left_duty / 1000U);
@@ -190,6 +195,13 @@ int motor_init(void)
 	}
 	initialized = true;
 	return 0;
+}
+
+void motor_set_reverse(bool r)
+{
+	k_mutex_lock(&motor_mutex, K_FOREVER);
+	reverse = r;
+	k_mutex_unlock(&motor_mutex);
 }
 
 int motor_set_drive_allowed(bool allowed)

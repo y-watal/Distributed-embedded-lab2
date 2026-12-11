@@ -8,6 +8,25 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Reverse on wheel button 1
+- **Changed:** the proxy's wheel button 1 no longer injects out-of-range steering and
+  throttle; each press toggles reverse (`--reverse-button N`, `-1` none;
+  `--fault-button`, `--fault-steer`, `--fault-throttle` removed). Out-of-range
+  injection stays on the cockpit's `r` key and SIGUSR2.
+- **Path:** the proxy holds `rgbButtons[127]` while reverse is selected
+  (`LAB2_REVERSE_BUTTON_SLOT`); the Pi sets `CTRL_REVERSE`, bit 3 of CTRL byte 5, now
+  part of `CTRL_BTN_MASK`; N3 drives both motors backward (`motor_set_reverse()`).
+- **Safety:** N3 changes direction only when both wheels are at or below 50 mm/s and
+  the throttle is released, braking until then (`node3_rear/src/direction.h`). Reverse
+  targets half the forward speed for the same throttle. The speed PID works on the
+  speed in the driven direction, so it's the same loop both ways. The rear console's
+  `drive:` line shows `REVERSE` / `forward` and when a change is waiting.
+- **All three nodes must be updated together:** an old STM32 rejects a CTRL with the
+  reverse bit as out of range.
+- **Tests:** `tests/direction_test.c`; the proxy's packet checked against
+  `catalog.py`'s CTRL. Front, rear and rear-Nucleo builds succeed; the cockpit only
+  checked on the Mac. Not yet tested on the car.
+
 ### Every node relays
 - **Before:** only N2 relayed, so a double fault that cut N1 from N2 (N3 would have
   to relay) or N2 from N3 (N1 would) became a system error.

@@ -621,7 +621,10 @@ static void udp_loop(void)
 		struct ctrl_cmd cmd;
 		uint8_t data[FRAME_DLC];
 
-		ctrl_from_lab2(js.lX, js.lY, js.lRz, b4, b5, b10, &cmd);
+		/* The proxy holds this slot while its reverse button has reverse selected. */
+		bool reverse = js.rgbButtons[LAB2_REVERSE_BUTTON_SLOT] != 0;
+
+		ctrl_from_lab2(js.lX, js.lY, js.lRz, b4, b5, b10, reverse, &cmd);
 		if (atomic_exchange(&inject_range, false)) {
 			cmd.steer = CTRL_STEER_INVALID; /* receivers: FAULT_CTRL_RANGE */
 		}
@@ -1211,9 +1214,10 @@ static void *report_thread(void *arg)
 			       atomic_exchange(&udp_count, 0), (unsigned long long)udp_age,
 			       atomic_exchange(&udp_gap_max_ns, 0) / MS, atomic_load(&udp_gap_all_max_ns) / MS,
 			       over ? " <- over the 90 ms timeout" : "");
-			printf("  CTRL sent %u | raw steer %d thr %d brk %d -> steer %d thr %u brk %u btn 0x%x | blink %s\n",
+			printf("  CTRL sent %u | raw steer %d thr %d brk %d -> steer %d thr %u brk %u btn 0x%x | %s | blink %s\n",
 			       atomic_exchange(&ctrl_sent, 0), raw[0], raw[1], raw[2], c.steer,
-			       c.throttle, c.brake, c.buttons, blink_names[bm]);
+			       c.throttle, c.brake, c.buttons,
+			       (c.buttons & CTRL_REVERSE) ? "REVERSE" : "forward", blink_names[bm]);
 		} else {
 			printf("  wheel: no packets yet (is the proxy sending to UDP port %d?) | blink %s\n",
 			       opt.udp_port, blink_names[bm]);

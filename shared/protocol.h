@@ -96,7 +96,13 @@ struct ctrl_cmd {
 #define CTRL_BTN4          (1u << 0)
 #define CTRL_BTN5          (1u << 1)
 #define CTRL_BTN10         (1u << 2)
-#define CTRL_BTN_MASK      (CTRL_BTN4 | CTRL_BTN5 | CTRL_BTN10)
+/* Reverse selected (the proxy's reverse button toggles it). N3 drives backward;
+ * it changes direction only when stopped with the throttle released. */
+#define CTRL_REVERSE       (1u << 3)
+#define CTRL_BTN_MASK      (CTRL_BTN4 | CTRL_BTN5 | CTRL_BTN10 | CTRL_REVERSE)
+/* Where the proxy puts the reverse state in DIJOYSTATE2.rgbButtons[]: past any
+ * real wheel button, held (0x80) while reverse is selected. */
+#define LAB2_REVERSE_BUTTON_SLOT 127
 #define CTRL_CRC_LEN       6
 
 /* BLINK: byte 1 carries left, right, and lamp phase. */

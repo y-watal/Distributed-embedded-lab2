@@ -24,7 +24,7 @@ current-sensor channels) and the zone's own actuator files differ.
 | `src/encoder.c` | Lab 2 wheel encoders (TIM1, TIM2) |
 | `src/speed_pid.h` | The speed controller itself; host test in `tests/speed_pid_test.c` |
 | `src/drive.c` | DRIVE (CTRL -> brake / coast / target speed) and PID (10 ms speed loop) |
-| `src/relay.c` | N2 only: forwards the first copy of every N1/N3 frame to the other bus |
+| `src/relay.c` | Every node: forwards the first copy of a frame to the other bus when the routing graph needs a hop through this node |
 | `src/report.c` | Console summary once a second |
 | `src/tp.c` | Test points |
 | `app.overlay`, `nucleo.overlay` | All pins: the car PCB (default), and the old Nucleo wiring. Map: `docs/lab3_pin_map.md` |

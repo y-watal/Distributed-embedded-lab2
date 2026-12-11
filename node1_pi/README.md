@@ -93,6 +93,11 @@ It is written by the same background thread as the console, so it never holds up
 Raft. It only grows: delete it to start over. (`raft_seen.log` is something else: a
 binary record the cockpit uses to avoid re-showing entries after a restart.)
 
+`relay`: N1 forwards N2 <-> N3 frames to the other bus when the Raft graph (or the
+heartbeats it hears) shows N2 and N3 can't reach each other directly, as N2 and N3 do
+for the other pairs. `fwd` frames forwarded, `skip` not sent because the destination
+bus is degraded, `err` write() failures. `--no-relay` turns it off.
+
 While it runs, type `m` / `r` (corrupt the next CTRL), `t` / `c` (cockpit test
 fault on / off), `q` to quit. Once a second it prints:
 
@@ -102,7 +107,7 @@ fault on / off), `q` to quit. Once a second it prints:
   UDP -> CAN write latency: mean 60 us, max 140 us (all-time max 310 us)
   A can0: DEG 0 | tx ok 110 err 0 skip 0 | error frames 0 | rx: 0x101 x50 0x102 x100 0x300 x20
   B can1: DEG 0 | tx ok 110 err 0 skip 0 | error frames 0 | rx: 0x101 x50 0x102 x50 0x300 x20
-  dup 150 | FAULT rx 0 | force 23, forwarded 20
+  dup 150 | FAULT rx 0 | force 23, forwarded 20 | relay on: fwd 0 skip 0 err 0
 ```
 
 The latency line is the software time from the wheel packet arriving to both

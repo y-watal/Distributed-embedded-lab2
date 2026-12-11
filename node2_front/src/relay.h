@@ -1,8 +1,8 @@
 /*
- * RELAY (N2 only, RELAY_ENABLED in node_config.h): forwards a first copy to
- * the other bus when the committed graph requires a hop. Direct heartbeat
- * observations cover the interval before a new link change is committed.
- * Own thread at PRIO_RELAY.
+ * RELAY (every node; RELAY_ENABLED in node_config.h): forwards a first copy to
+ * the other bus when the committed graph requires a hop through this node
+ * (raft_route_relay). Direct heartbeat observations cover the interval before
+ * a new link change is committed. Own thread at PRIO_RELAY.
  */
 #ifndef RELAY_H
 #define RELAY_H

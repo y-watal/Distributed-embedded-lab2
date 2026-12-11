@@ -8,6 +8,23 @@ bus showed afterwards. Wire formats and rules are in
 
 ## 2026-12-07 (not yet run on hardware)
 
+### Every node relays
+- **Before:** only N2 relayed, so a double fault that cut N1 from N2 (N3 would have
+  to relay) or N2 from N3 (N1 would) became a system error.
+- **Now:** N1, N2 and N3 each forward a first copy to the other bus when the routing
+  graph needs a hop through them. `raft_route_relay()` / `raft_route_live_hop()` take
+  the relaying node (`self`); with three nodes the relay is always the third node. While
+  the graph is incomplete only N2 relays, as before, so startup doesn't triple the
+  traffic. N3: `RELAY_ENABLED 1`, the front's relay code (`relay.c` identical on both).
+  N1: `relay_frame()` in the cockpit's CAN receive thread (one non-blocking write),
+  restamping a relayed REF like the STM32s; `--no-relay` turns it off; counts on the
+  report's `relay` line; `HB_B2_RELAY` set in its heartbeat.
+- **Tests:** `tests/raft_route_test.c`: N1 bridging N2-A / N3-B, N3 bridging N1-A /
+  N2-B, nobody relaying with all links up or its own frames, only N2 relaying on an
+  incomplete graph, live-heartbeat hops for N1. All host tests pass; front, rear and
+  both Nucleo builds succeed; the cockpit was only checked on the Mac with stand-in
+  Linux headers, not built. Not yet tested on the car.
+
 ### Steadier Wi-Fi for the Mac proxy
 - **Added:** `mac/steady_wifi.sh` runs `mac_proxy.py` (same arguments) with macOS's
   AWDL link (`awdl0`, `llw0`: AirDrop, Handoff, Sidecar) held down and the Mac kept

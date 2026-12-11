@@ -6,7 +6,7 @@
 
 #define NODE_SELF     NODE_N2
 #define NODE_NAME     "N2"
-#define RELAY_ENABLED 1 /* N2 bridges buses when the graph or live link view requires it */
+#define RELAY_ENABLED 1 /* every node relays when the graph needs a hop through it */
 
 /* Current sensors: {polarity, name}; ADC channels are in the overlay. */
 #define CURRENT_CHANNELS {{1, "servo"}}

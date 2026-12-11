@@ -3,7 +3,7 @@
  *
  * The model itself is shared/timesync.c (same code on the Pi). This module
  * supplies the local clock (k_cycle_get_32() extended to 64 bits, in us),
- * stamps outgoing REF frames, restamps REF frames N2 relays, and runs the PPS
+ * stamps outgoing REF frames, restamps REF frames it relays, and runs the PPS
  * task: at every whole second of global_gettime() it drives the PPS test point
  * high for PPS_PULSE_MS and queues a snapshot that the report prints as one
  * "SYNC:" line (global and local time at the edge, drift ratio, corrections).
@@ -31,7 +31,7 @@ void gtime_on_ref(const struct can_frame *frame, uint32_t rx_cycles);
 /* Just before a REF frame is handed to the MCP2515: write global time into it. */
 void gtime_stamp_ref(uint8_t data[8]);
 
-/* N2 relay: restamp a leader's REF with our own global time before forwarding,
+/* Relay: restamp a leader's REF with our own global time before forwarding,
  * so the far node does not see the relay delay as clock offset. */
 void gtime_restamp_relayed_ref(struct can_frame *frame);
 

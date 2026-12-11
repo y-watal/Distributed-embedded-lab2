@@ -8,7 +8,7 @@
 
 #define NODE_SELF     NODE_N3
 #define NODE_NAME     "N3"
-#define RELAY_ENABLED 0 /* only N2 relays */
+#define RELAY_ENABLED 1 /* every node relays when the graph needs a hop through it */
 
 /*
  * Current sensors: {polarity, name}; ADC channels are in the overlay. Signed so

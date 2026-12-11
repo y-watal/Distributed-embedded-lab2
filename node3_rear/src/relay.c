@@ -6,6 +6,8 @@
 #include "hb.h"
 #include "lab3_config.h"
 #include "node_config.h"
+#include "raft_node.h"
+#include "raft_route.h"
 #include "tp.h"
 #include "wcet.h"
 #include "gtime.h"
@@ -47,10 +49,36 @@ static void relay_hook(const struct can_frame *frame, int bus)
 	}
 }
 
+static bool should_relay(const struct relay_item *item)
+{
+	int sender = catalog_sender(item->frame.id);
+
+	if (raft_route_relay(raft_node_route_snapshot(), NODE_SELF, sender, item->src_bus)) {
+		return true;
+	}
+	/* A newly broken link can precede its committed graph entry. This node's
+	 * direct heartbeat observations provide a temporary route during that gap. */
+	uint32_t last_hb[2][NUM_NODES] = {{0}};
+
+	for (int bus = 0; bus < 2; bus++) {
+		for (int node = 0; node < NUM_NODES; node++) {
+			if (node != NODE_SELF) {
+				last_hb[bus][node] = canbus_last_hb_ms(bus, node);
+			}
+		}
+	}
+	return raft_route_live_hop(k_uptime_get_32(), last_hb, NODE_SELF, sender,
+		item->src_bus, DEG_TIMEOUT_MS);
+}
+
 static void forward(const struct relay_item *item)
 {
 	int dst = item->src_bus == BUS_A ? BUS_B : BUS_A;
 
+	if (!should_relay(item)) {
+		atomic_inc(&relay_stats.skipped);
+		return;
+	}
 	if (canbus_is_degraded(dst) || !canbus_bus_running(dst)) {
 		atomic_inc(&relay_stats.skipped);
 		return;
@@ -108,7 +136,7 @@ static void forward_raft(const struct relay_item *item)
 {
 	int dst = item->src_bus == BUS_A ? BUS_B : BUS_A;
 
-	if (canbus_is_degraded(dst) || !canbus_bus_running(dst)) {
+	if (!should_relay(item) || canbus_is_degraded(dst) || !canbus_bus_running(dst)) {
 		atomic_inc(&relay_stats.skipped);
 		return;
 	}

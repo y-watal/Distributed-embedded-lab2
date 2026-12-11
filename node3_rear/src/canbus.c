@@ -272,7 +272,7 @@ static void dispatch_thread(void *p1, void *p2, void *p3)
 		}
 		atomic_inc(&canbus_stats.bus[item.bus].rx[slot]);
 
-		/* Our own frame, relayed back to us by N2. */
+		/* Our own frame, relayed back to us by another node. */
 		if (sender == NODE_SELF) {
 			atomic_inc(&canbus_stats.own_echo);
 			continue;

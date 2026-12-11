@@ -48,34 +48,37 @@ copies; high nibble = flags (none defined, 0). Receivers drop repeats of an
 A_BUSOFF, B_BUSOFF, RELAY_ACTIVE (bits 0-4). FAULT codes are Lab 1's
 ERR_NOTIFY codes (0x01 TEST_BUTTON ... 0x0A PEER_LOST).
 
-## Relay: N2 always relays
+## Relay: every node relays when a hop goes through it
 
-N2 forwards the first copy of every frame from N1 and N3, bit-identical, to the
-other bus, from its own RELAY thread (toggles RELAY_TX). No fault detection.
+Originally (Lab 3) N2 forwarded the first copy of every N1 and N3 frame to the other
+bus. Now every node has the relay (`relay.c` on N2 and N3, `relay_frame()` in
+`cockpit.c` on N1), and each forwards only when the routing graph needs a hop
+through it (`raft_route_relay` in `shared/raft_route.h`).
 
-- **Why always**: in R4.8 scenario (c) (N1 off B, N3 off A) the forwarded copies
-  are already flowing when the second jumper comes out, so there is no gap in
-  CTRL to N3 and no race against N3's failure detection. One mode to analyze;
-  the checkoff measurement matches the analysis.
-- **Cost**: each bus carries up to two copies of every N1/N3 frame (about 2x
-  load; Appendix A's 8.6 % becomes roughly 17 %), N2 does one extra SPI
-  transmit per forwarded frame, and N1/N3 each receive extra copies they drop.
-- **Loops**: impossible. Only N2 forwards, a controller never receives its own
-  transmissions, and N2 forwards each (ID, seq) once.
-- **Bit-identical copies**: no "relayed" flag in the payload, so N2's copy and
-  the original can collide harmlessly on a bus (identical frames merge).
-- **N2 skips a destination bus it sees as degraded** so its TX buffers don't
-  fill with frames nobody can ACK.
-- **Not covered**: cross faults that cut N1 from N2 (N3 would have to relay) or
-  N2 from N3 (N1 would have to relay). Not in the checkoff sequence; the report
-  enumerates them (Part 4.3 guiding question) and the Lab 1 fault matrix rows
-  for them change from "fully operational" to the behavior below.
+- **Who relays**: with three nodes, the only relay between a sender and a
+  destination is the third node. It forwards a first copy received on one bus when
+  the destination is on the other bus but not on that one.
+- **Evidence**: the committed Raft graph, or, before a link change commits, the
+  heartbeats this node hears directly on each bus (`raft_route_live_hop`).
+- **While the graph is incomplete** (startup, a node not yet reported), only N2, the
+  default relay, forwards as before; N1 and N3 relay only on evidence, so the buses
+  don't carry three copies of everything at boot.
+- **Loops and duplicates**: a node that needs the hop never receives the frame on
+  the source bus, so two nodes relay the same frame only with a stale graph; each
+  node forwards only the first copy of a frame and never its own frames, and
+  receivers drop duplicates within 10 ms.
+- **Bit-identical copies**, except a relayed REF, which the relay restamps with its
+  own global time if it came from the leader and the relay is synced.
+- **A relay skips a destination bus it sees as degraded.** Disable N1's relay with
+  `cockpit --no-relay`; N2's and N3's with `RELAY_ENABLED 0` in `node_config.h`.
 
-| Double fault | Relay needed from | Without it |
-|---|---|---|
-| N1 off one bus, N3 off the other | N2 (implemented) | - |
-| N1 off one bus, N2 off the other | N3 | N2 loses CTRL/BLINK; N1 loses HB_N2/FORCE; both see each other as failed after 66 ms -> system error |
-| N2 off one bus, N3 off the other | N1 | N2 and N3 lose each other's heartbeat -> system error after 66 ms |
+| Double fault | Relayed by |
+|---|---|
+| N1 off one bus, N3 off the other | N2 |
+| N1 off one bus, N2 off the other | N3 |
+| N2 off one bus, N3 off the other | N1 |
+
+Not yet tested on the car: the second and third rows are new.
 
 ## Timing thresholds
 

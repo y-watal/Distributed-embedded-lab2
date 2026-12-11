@@ -102,7 +102,9 @@ static struct {
 	bool quiet;
 	bool flush; /* bounce an interface when its bus goes degraded (opt-in) */
 	bool if_given[2]; /* --can-a / --can-b given: don't auto-detect that one */
-} opt = {"0.0.0.0", 8765, NULL, 8001, {"can0", "can1"}, 500000, 0, -1, false, false, {false, false}};
+	bool relay; /* forward N2 <-> N3 frames when the graph needs a hop through N1 */
+} opt = {"0.0.0.0", 8765, NULL, 8001, {"can0", "can1"}, 500000, 0, -1, false, false, {false, false},
+	 true};
 static bool test_mode; /* COCKPIT_TEST_FD_* in use: no real interfaces */
 
 /* ---- Sockets ---- */
@@ -151,6 +153,7 @@ static atomic_bool inject_malformed, inject_range, stop;
 
 /* ---- Statistics ---- */
 static atomic_uint udp_count, ctrl_sent, dup_count, fault_rx, force_fwd;
+static atomic_uint relay_fwd, relay_skip, relay_err; /* relay_frame() */
 static atomic_int force_last;
 static atomic_uint tx_ok[NUM_BUSES], tx_err[NUM_BUSES], tx_skip[NUM_BUSES], err_frames[NUM_BUSES];
 static atomic_uint rx_count[NUM_BUSES][NUM_SLOTS];
@@ -675,6 +678,95 @@ static void udp_loop(void)
 /* CAN receive: heartbeats, FAULT, FORCE                                 */
 /* ===================================================================== */
 
+/*
+ * RELAY: like N2's and N3's (relay.c), N1 forwards the first copy of an N2 or
+ * N3 frame to the other bus when the committed graph (raft_route_relay) or
+ * fresh heartbeats (raft_route_live_hop) show that the third node needs a hop
+ * through N1. Runs in the CAN receive thread: one non-blocking write().
+ */
+static bool raft_first_copy(const struct can_frame *f, uint64_t now)
+{
+	static struct {
+		uint32_t id;
+		uint64_t ns;
+		uint8_t data[FRAME_DLC];
+	} recent[16];
+	static unsigned next;
+
+	for (size_t i = 0; i < sizeof(recent) / sizeof(recent[0]); i++) {
+		if (recent[i].id == f->can_id && recent[i].ns && now - recent[i].ns < DUP_WINDOW_NS &&
+		    memcmp(recent[i].data, f->data, FRAME_DLC) == 0) {
+			return false;
+		}
+	}
+	next = (next + 1) % (sizeof(recent) / sizeof(recent[0]));
+	recent[next].id = f->can_id;
+	recent[next].ns = now;
+	memcpy(recent[next].data, f->data, FRAME_DLC);
+	return true;
+}
+
+static uint32_t ns_to_ms32(uint64_t ns)
+{
+	uint32_t ms = (uint32_t)(ns / 1000000ULL);
+
+	return ms ? ms : 1; /* 0 means "never heard" to raft_route_live_hop */
+}
+
+static void relay_frame(int src_bus, const struct can_frame *in, uint64_t now)
+{
+	uint32_t id = in->can_id & CAN_SFF_MASK;
+	int sender = catalog_sender(id);
+	int dst = 1 - src_bus;
+
+	if (!opt.relay || id == ID_FORCE) { /* FORCE: only N1 consumes it */
+		return;
+	}
+	if (!raft_route_relay(raft_node_route_snapshot(), NODE_N1, sender, src_bus)) {
+		uint32_t last_hb[2][NUM_NODES] = {{0}};
+
+		pthread_mutex_lock(&lock);
+		for (int bus = 0; bus < NUM_BUSES; bus++) {
+			for (int n = NODE_N2; n <= NODE_N3; n++) {
+				if (last_hb_ns[bus][n]) {
+					last_hb[bus][n] = ns_to_ms32(last_hb_ns[bus][n]);
+				}
+			}
+		}
+		pthread_mutex_unlock(&lock);
+		if (!raft_route_live_hop(ns_to_ms32(now), last_hb, NODE_N1, sender, src_bus,
+					 (uint32_t)(DEG_TIMEOUT_NS / MS))) {
+			return;
+		}
+	}
+	if (atomic_load_explicit(&bus_deg[dst], memory_order_relaxed)) {
+		atomic_fetch_add(&relay_skip, 1);
+		return;
+	}
+	struct can_frame out = *in;
+	bool is_ref = (id & ~3u) == ID_REF(0);
+
+	if (is_ref) {
+		int leader;
+		bool is_leader;
+
+		/* Our global time replaces the leader's, so the relay delay is not
+		 * seen as clock offset on the far side (as gtime_restamp_relayed_ref). */
+		raft_node_leader_snapshot(&leader, &is_leader);
+		if (sender == leader && gtime_is_synced()) {
+			gtime_stamp_ref(out.data);
+		}
+	}
+	int fd = catalog_is_raft(id) && !is_ref ? raft_fd[dst] : can_fd[dst];
+
+	tp_toggle(tp_tx[dst]);
+	if (write(fd, &out, sizeof(out)) == (ssize_t)sizeof(out)) {
+		atomic_fetch_add(&relay_fwd, 1);
+	} else {
+		atomic_fetch_add(&relay_err, 1); /* queue full (no ACK) or interface down */
+	}
+}
+
 static void *can_rx_thread(void *arg)
 {
 	struct pollfd pfd[NUM_BUSES];
@@ -718,6 +810,9 @@ static void *can_rx_thread(void *arg)
 				if (catalog_is_raft(id) && f.can_dlc == FRAME_DLC) {
 					/* skip our own frames: Raft-socket echo, N2 relay */
 					if (catalog_sender(id) != NODE_N1) {
+						if (raft_first_copy(&f, now)) {
+							relay_frame(bus, &f, now);
+						}
 						if ((id & ~3u) == ID_REF(0)) {
 							gtime_on_ref(id, f.data, now);
 						}
@@ -750,6 +845,7 @@ static void *can_rx_thread(void *arg)
 				seen[slot].seq = seq;
 				seen[slot].ns = now;
 				seen[slot].valid = true;
+				relay_frame(bus, &f, now); /* first copy only */
 
 				if (id == (uint32_t)ID_HB(sender)) {
 					bool lf = f.data[1] & HB_B1_LOCAL_FAULT;
@@ -813,7 +909,8 @@ static void send_hb(uint64_t release_ns)
 
 	pthread_mutex_lock(&lock);
 	d[1] = (uint8_t)((zone & HB_B1_STATE_MASK) | (local_fault ? HB_B1_LOCAL_FAULT : 0));
-	d[2] = (uint8_t)((deg[BUS_A] ? HB_B2_A_DEGRADED : 0) | (deg[BUS_B] ? HB_B2_B_DEGRADED : 0));
+	d[2] = (uint8_t)((deg[BUS_A] ? HB_B2_A_DEGRADED : 0) | (deg[BUS_B] ? HB_B2_B_DEGRADED : 0) |
+			 (opt.relay ? HB_B2_RELAY : 0));
 	d[3] = local_fault ? local_fault : last_fault; /* most recent local fault */
 	pthread_mutex_unlock(&lock);
 	d[2] |= (uint8_t)((atomic_exchange(&busoff[BUS_A], false) ? HB_B2_A_BUSOFF : 0) |
@@ -1149,9 +1246,11 @@ static void *report_thread(void *arg)
 			}
 			printf("%s\n", any ? "" : " (nothing)");
 		}
-		printf("  dup %u | FAULT rx %u | force %d, forwarded %u\n", atomic_exchange(&dup_count, 0),
-		       atomic_exchange(&fault_rx, 0), atomic_load(&force_last),
-		       atomic_exchange(&force_fwd, 0));
+		printf("  dup %u | FAULT rx %u | force %d, forwarded %u | relay %s: fwd %u skip %u err %u\n",
+		       atomic_exchange(&dup_count, 0), atomic_exchange(&fault_rx, 0),
+		       atomic_load(&force_last), atomic_exchange(&force_fwd, 0),
+		       opt.relay ? "on" : "off", atomic_exchange(&relay_fwd, 0),
+		       atomic_exchange(&relay_skip, 0), atomic_exchange(&relay_err, 0));
 		raft_node_print_status();
 		gtime_report();
 		// Lab 5: response-time stats (max/mean) commented out.
@@ -1279,6 +1378,8 @@ static void usage(const char *prog)
 	       "  --cpu N           pin all threads to CPU N\n"
 	       "  --flush           bounce an interface (ip link down/up, needs root) when its bus\n"
 	       "                    goes degraded, to drop stale queued frames (off by default)\n"
+	       "  --no-relay        never forward N2 <-> N3 frames between the buses (default:\n"
+	       "                    relay when the Raft graph needs a hop through N1)\n"
 	       "  --quiet           no once-a-second summary\n"
 	       "While running, type m / r (corrupt the next CTRL), t / c (test fault on / off), q.\n"
 	       "Signals: SIGUSR1 = next CTRL bad CRC, SIGUSR2 = next CTRL out of range.\n",
@@ -1294,7 +1395,7 @@ int main(int argc, char **argv)
 		{"can-a", required_argument, 0, 'A'},  {"can-b", required_argument, 0, 'B'},
 		{"bitrate", required_argument, 0, 'r'}, {"rt", required_argument, 0, 'R'},
 		{"cpu", required_argument, 0, 'c'},    {"no-flush", no_argument, 0, 'n'},
-		{"flush", no_argument, 0, 'f'},
+		{"flush", no_argument, 0, 'f'},       {"no-relay", no_argument, 0, 'N'},
 		{"quiet", no_argument, 0, 'q'},        {"help", no_argument, 0, 'h'},
 		{0, 0, 0, 0}};
 	int ch;
@@ -1312,6 +1413,7 @@ int main(int argc, char **argv)
 		case 'c': opt.cpu = atoi(optarg); break;
 		case 'n': opt.flush = false; break; /* default now; kept for old command lines */
 		case 'f': opt.flush = true; break;
+		case 'N': opt.relay = false; break;
 		case 'q': opt.quiet = true; break;
 		default: usage(argv[0]); return ch == 'h' ? 0 : 2;
 		}

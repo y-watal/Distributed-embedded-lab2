@@ -19,7 +19,7 @@ current-sensor channels) and the zone's own actuator files differ.
 | `src/current_sensor.c` | Lab 2 current sensors; list in `node_config.h`, channels and scale in the overlay (N2: servo) |
 | `src/servo.c` | Lab 2 servo driver (TIM3) |
 | `src/steer.c` | STEER: CTRL -> servo angle; centers unless NORMAL and CTRL fresh |
-| `src/relay.c` | N2 only: forwards the first copy of every N1/N3 frame to the other bus |
+| `src/relay.c` | Every node: forwards the first copy of a frame to the other bus when the routing graph needs a hop through this node |
 | `src/report.c` | Console summary once a second |
 | `src/tp.c` | Test points |
 | `app.overlay`, `nucleo.overlay` | All pins: the car PCB (default), and the old Nucleo wiring. Map: `docs/lab3_pin_map.md` |
